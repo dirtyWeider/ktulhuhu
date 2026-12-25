@@ -1,0 +1,525 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod access;
+mod chrome;
+mod db;
+mod grid;
+mod markdown;
+mod panes;
+mod prefs;
+mod tagui;
+mod tools;
+use prefs::Options;
+mod style;
+mod syntax;
+use db::{new_note, now, Db, Note, Res};
+use egui::{self as eg, *};
+use egui_phosphor::regular as ic;
+use std::time::{Duration, Instant};
+use style::*;
+use zeroize::Zeroize;
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Desk,
+    Themes,
+    Password(bool, bool),
+    Delete,
+    Reveal,
+    Tag,
+}
+struct App {
+    tools: tools::Tools,
+    combo: usize,
+    recording: bool,
+    tag_ui: tagui::Tags,
+    icons: Vec<TextureHandle>,
+    options: Options,
+    tab: usize,
+    search: bool,
+
+    info: bool,
+    compact: bool,
+    closed: std::collections::BTreeSet<String>,
+    scene: Option<TextureHandle>,
+    unlocking: bool,
+    db: Db,
+    _guard: Option<std::fs::File>,
+
+    keys: [Option<db::Key>; 2],
+    configured: [bool; 2],
+    zone: bool,
+    notes: Vec<Note>,
+    id: i64,
+    filter: usize,
+    tag: String,
+    query: String,
+    page: Page,
+    theme: usize,
+    logo: TextureHandle,
+    pw: String,
+    repeat: String,
+    old: String,
+    msg: String,
+    focus: bool,
+    typing: bool,
+    dirty: bool,
+    last: Instant,
+    move_note: bool,
+    epoch: u64,
+}
+fn title(n: &Note) -> &str {
+    let s = n
+        .text
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('#')
+        .trim();
+    if s.starts_with("```") {
+        return "Фрагмент кода";
+    }
+    if s.is_empty() {
+        "Без названия"
+    } else {
+        s
+    }
+}
+fn matches(n: &Note, f: usize, t: &str, q: &str) -> bool {
+    let ok = match f {
+        1 => n.state == 0 && n.pin,
+        2 => n.state == 0 && n.text.contains("- [ ]"),
+        3 => n.state == 1,
+        4 => n.state == 2,
+        _ => n.state == 0,
+    };
+    ok && (q.is_empty() || n.text.to_lowercase().contains(&q.to_lowercase()))
+        && (t.is_empty()
+            || tags(&n.text)
+                .iter()
+                .any(|a| a == t || a.starts_with(&format!("{t}/"))))
+}
+impl App {
+    fn init(c: &Context, db: Db) -> Res<Self> {
+        fonts(c);
+        let img = image::load_from_memory(include_bytes!("../icon.png"))
+            .unwrap()
+            .into_rgba8();
+        let logo = c.load_texture(
+            "logo",
+            ColorImage::from_rgba_unmultiplied([256, 256], &img),
+            TextureOptions::LINEAR,
+        );
+        let configured = [db.locked(false)?, db.locked(true)?];
+        let theme =
+            db.0.query_row("SELECT theme FROM prefs WHERE id=1", [], |r| {
+                r.get::<_, usize>(0)
+            })
+            .unwrap_or(9)
+            .min(15);
+        let options = Options::get(&db);
+        let logo = if options.icon == 0 {
+            logo
+        } else {
+            prefs::logo(c, options.icon)
+        };
+        let mut a = Self {
+            tools: Default::default(),
+            combo: db
+                .0
+                .query_row("SELECT theme FROM prefs WHERE id=11", [], |r| {
+                    r.get::<_, usize>(0)
+                })
+                .unwrap_or(7)
+                .min(77),
+            recording: false,
+            tag_ui: Default::default(),
+            icons: vec![],
+            options,
+            tab: 0,
+            search: false,
+
+            info: false,
+            compact: false,
+            closed: Default::default(),
+            scene: None,
+            unlocking: false,
+            db,
+            _guard: None,
+
+            keys: [None, None],
+            configured,
+            zone: false,
+            notes: vec![],
+            id: -1,
+            filter: 0,
+            tag: String::new(),
+            query: String::new(),
+            page: Page::Desk,
+            theme,
+            logo,
+            pw: String::new(),
+            repeat: String::new(),
+            old: String::new(),
+            msg: String::new(),
+            focus: false,
+            typing: false,
+            dirty: false,
+            last: Instant::now(),
+            move_note: false,
+            epoch: 0,
+        };
+        if configured[0] {
+            a.page = Page::Password(false, false)
+        } else {
+            a.load(false)?
+        }
+        Ok(a)
+    }
+    fn load(&mut self, z: bool) -> Res<()> {
+        let v = self.db.load(z, self.keys[z as usize].as_ref())?;
+        let meta = self.db.metadata(z, self.keys[z as usize].as_ref())?;
+        self.tag_ui = tagui::Tags::parse(&meta);
+        self.tools = Default::default();
+        self.notes = v;
+        self.zone = z;
+        self.info = false;
+        self.compact = false;
+        self.search = false;
+        self.closed.clear();
+        self.filter = 0;
+        self.query.zeroize();
+        self.tag.zeroize();
+        self.id = self.notes.first().map_or(-1, |n| n.id);
+        self.epoch += 1;
+        self.focus = false;
+        if !z {
+            self.keys[1] = None
+        }
+        Ok(())
+    }
+    fn current(&self) -> Option<usize> {
+        self.notes.iter().position(|n| n.id == self.id)
+    }
+    fn save(&mut self) -> Res<()> {
+        if self.dirty {
+            let i = self.current().ok_or("Нет заметки")?;
+            self.db
+                .save(&self.notes[i], self.keys[self.zone as usize].as_ref())?;
+            self.dirty = false;
+        }
+        Ok(())
+    }
+    fn create(&mut self) -> Res<()> {
+        self.save()?;
+        let mut n = new_note(self.zone);
+        let path = if self.tag.is_empty() {
+            &self.tag_ui.workspace
+        } else {
+            &self.tag
+        };
+        if !path.is_empty() {
+            n.text = format!("\n\n#{}", path)
+        }
+        self.db.save(&n, self.keys[self.zone as usize].as_ref())?;
+        self.id = n.id;
+        self.notes.insert(0, n);
+        self.filter = 0;
+        self.query.clear();
+
+        self.typing = true;
+        Ok(())
+    }
+    fn clear(&mut self) {
+        self.old.zeroize();
+        self.pw.zeroize();
+        self.repeat.zeroize();
+        self.msg.clear();
+        self.move_note = false
+    }
+    fn lock(&mut self, c: &Context) -> Res<()> {
+        self.save()?;
+        self.clear();
+        self.keys = [None, None];
+        self.tag_ui = Default::default();
+        self.tools = Default::default();
+        self.recording = false;
+        self.closed.clear();
+        self.unlocking = false;
+        self.notes.clear();
+        self.query.zeroize();
+        self.tag.zeroize();
+        self.id = -1;
+        self.epoch += 1;
+        c.memory_mut(|m| m.data.clear());
+        if self.configured[0] {
+            self.page = Page::Password(false, false)
+        } else {
+            self.page = Page::Desk;
+            self.load(false)?
+        }
+        Ok(())
+    }
+    fn auth(&mut self, z: bool, set: bool) -> Res<()> {
+        let i = z as usize;
+        let key = if set {
+            if self.pw != self.repeat {
+                return Err("Пароли не совпадают".into());
+            }
+            let old = if self.configured[i] {
+                Some(self.db.unlock(z, &self.old)?)
+            } else {
+                None
+            };
+            self.db.password(z, &self.pw, old.as_ref())?
+        } else {
+            self.db.unlock(z, &self.pw)?
+        };
+        self.last = Instant::now();
+        self.keys[i] = Some(key);
+        self.configured[i] = true;
+        if self.move_note {
+            self.transfer()?
+        } else {
+            self.load(z && (!set || self.zone))?
+        }
+        self.page = Page::Desk;
+        self.unlocking = false;
+        self.clear();
+        Ok(())
+    }
+    fn transfer(&mut self) -> Res<()> {
+        let i = self.current().ok_or("Нет заметки")?;
+        let dest = !self.zone;
+        let n = &mut self.notes[i];
+        n.secret = dest;
+        if let Err(e) = self.db.save(n, self.keys[dest as usize].as_ref()) {
+            n.secret = !dest;
+            return Err(e);
+        }
+        self.notes.remove(i);
+        self.query.zeroize();
+        self.tag.zeroize();
+        self.id = -1;
+        if dest {
+            self.keys[1] = None
+        }
+        self.epoch += 1;
+        Ok(())
+    }
+    fn dialog(&mut self, c: &Context, p: Palette) -> Res<()> {
+        let mut ok = false;
+        let mut cancel = c.input(|i| i.key_pressed(eg::Key::Escape));
+        if self.page == Page::Tag {
+            return self.tag_dialog(c, p);
+        }
+        if self.page == Page::Themes {
+            return self.preferences(c, p);
+        }
+        if let Page::Password(z, false) = self.page {
+            return self.unlock_view(c, z);
+        }
+        let res = Ok(());
+        CentralPanel::default().frame(Frame::new().fill(p.side)).show(c,|u|{
+ let themes=self.page==Page::Themes;
+ u.add_space(((u.available_height()-if themes{535.}else{405.})*0.5).max(5.));
+ u.vertical_centered(|u|{
+ u.set_max_width(if themes{620.}else{414.});
+ Frame::new().fill(p.bg).corner_radius(18).inner_margin(25).show(u,|u|{
+ u.set_width(if themes{560.}else{350.});
+ match self.page{
+ Page::Themes=> unreachable!(),
+ Page::Password(z,set)=>{
+ u.add(eg::Image::new(&self.logo).fit_to_exact_size(vec2(52.,52.)).corner_radius(14));u.add_space(11.);
+ u.label(RichText::new(if z{"Личный раздел"}else{"ktilhuhu"}).font(bold(24.)));
+ u.add_space(6.);
+ label(u,if set{"Не менее 10 символов. Восстановить забытый пароль нельзя."}else if self.move_note{"Введите пароль сейфа, чтобы скрыть заметку."}else{"Введите пароль для доступа."},14.,p.dim);
+ u.add_space(12.);
+ if set&&self.configured[z as usize]{password(u,&mut self.old,"Текущий пароль")}
+ password(u,&mut self.pw,if set{"Новый пароль"}else{"Пароль"});
+ if set{password(u,&mut self.repeat,"Повторите пароль")}
+ u.add_space(12.);ok=primary(u,p,if set{"Установить пароль"}else{"Открыть"})||c.input(|i|i.key_pressed(eg::Key::Enter));
+ if z||set{cancel|=u.button("Отмена").clicked()}
+ }
+ Page::Reveal=>{label(u,"Вернуть в обычные заметки?",19.,p.fg);label(u,"Заметка будет видна вне сейфа. Без пароля на вход текст хранится открыто.",14.,p.dim);u.add_space(16.);ok=primary(u,p,"Вернуть");cancel|=u.button("Отмена").clicked()}
+ Page::Delete=>{label(u,"Удалить заметку навсегда?",19.,p.fg);u.add_space(16.);ok=primary(u,p,"Удалить");cancel|=u.button("Отмена").clicked()}
+ _=>{}
+ }
+ });
+ });
+ });
+        if ok {
+            match self.page {
+                Page::Password(z, set) => {
+                    self.auth(z, set)?;
+                    c.memory_mut(|m| m.data.clear());
+                }
+                Page::Reveal => {
+                    self.transfer()?;
+                    self.page = Page::Desk;
+                }
+                Page::Delete => {
+                    self.db
+                        .0
+                        .execute("DELETE FROM notes WHERE id=? AND state=2", [self.id])
+                        .map_err(|e| e.to_string())?;
+                    self.notes.retain(|n| n.id != self.id);
+                    self.id = -1;
+                    self.page = Page::Desk;
+                }
+                _ => {}
+            }
+        } else if cancel && self.page != Page::Password(false, false) {
+            self.clear();
+            c.memory_mut(|m| m.data.clear());
+            self.page = Page::Desk
+        }
+        res
+    }
+    fn draw(&mut self, c: &Context) -> Res<()> {
+        let p = palette(c, self.theme);
+        chrome::bar(c, p, matches!(self.page, Page::Password(_, false)));
+        self.save()?;
+        if self.keys.iter().any(Option::is_some) {
+            c.request_repaint_after(Duration::from_secs(2));
+            if self.last.elapsed().as_secs() >= self.options.minutes as u64 * 60
+                || c.input(|i| i.modifiers.ctrl && i.key_pressed(eg::Key::L))
+            {
+                self.lock(c)?
+            }
+        }
+        if c.input(|i| !i.events.is_empty()) {
+            self.last = Instant::now()
+        }
+        if self.page != Page::Desk {
+            return self.dialog(c, p);
+        }
+        if access::shortcut(c) == Some(self.combo) {
+            return self.toggle_zone(c);
+        }
+        if !self.tools.busy() && c.input(|i| i.modifiers.ctrl && i.key_pressed(eg::Key::N)) {
+            self.create()?
+        }
+        if c.input(|i| i.key_pressed(eg::Key::F11)) {
+            self.focus = !self.focus
+        }
+        if c.input(|i| i.modifiers.ctrl && i.key_pressed(eg::Key::F)) {
+            self.focus = false;
+            self.search = true;
+        }
+        if !self.focus {
+            if !self.compact {
+                self.nav(c, p)?;
+            }
+            if self.page != Page::Desk {
+                return Ok(());
+            }
+            self.list(c, p)?
+        }
+        self.editor(c, p)?;
+        if self.dirty {
+            self.save()?;
+            c.request_repaint()
+        }
+        Ok(())
+    }
+}
+impl App {
+    fn update(&mut self, c: &Context) {
+        if let Err(e) = self.draw(c) {
+            self.msg = e;
+            if self.dirty && c.input(|i| i.viewport().close_requested()) {
+                c.send_viewport_cmd(ViewportCommand::CancelClose)
+            }
+        }
+        if !self.msg.is_empty() {
+            Window::new("Сообщение")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(Align2::CENTER_BOTTOM, [0., -15.])
+                .show(c, |u| {
+                    u.label(&self.msg);
+                    if u.button("Понятно").clicked() {
+                        self.msg.clear()
+                    }
+                });
+        }
+    }
+}
+fn short(s: &str, n: usize) -> String {
+    let mut v: String = s.chars().take(n).collect();
+    if v.len() < s.len() {
+        v.push('…')
+    }
+    v
+}
+fn primary(u: &mut Ui, p: Palette, t: &str) -> bool {
+    u.add(
+        Button::new(RichText::new(t).size(15.).color(if p.bg.r() < 120 {
+            Color32::BLACK
+        } else {
+            Color32::WHITE
+        }))
+        .fill(p.ac)
+        .corner_radius(9)
+        .min_size(vec2(215., 39.)),
+    )
+    .clicked()
+}
+fn password(u: &mut Ui, s: &mut String, h: &str) {
+    u.add(
+        TextEdit::singleline(s)
+            .password(true)
+            .hint_text(h)
+            .font(FontId::proportional(17.))
+            .margin(Margin::same(9))
+            .desired_width(295.),
+    );
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("{e}");
+        #[cfg(windows)]
+        {
+            #[link(name = "user32")]
+            extern "system" {
+                fn MessageBoxW(hwnd: usize, text: *const u16, title: *const u16, flags: u32)
+                    -> i32;
+            }
+            let message: Vec<u16> = format!("Не удалось открыть приложение. {e}")
+                .encode_utf16()
+                .chain([0])
+                .collect();
+            let title: Vec<u16> = "ktilhuhu".encode_utf16().chain([0]).collect();
+            // Both strings are NUL-terminated UTF-16 and remain live until the modal call returns.
+            unsafe {
+                MessageBoxW(0, message.as_ptr(), title.as_ptr(), 16);
+            }
+        }
+    }
+}
+mod cpu;
+mod desktop;
+fn run() -> Result<(), String> {
+    desktop::start()
+}
+fn open_app(c: &Context) -> Res<App> {
+    let dir = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("HOME"))
+        .ok_or("Нет каталога данных")?;
+    let dir = std::path::PathBuf::from(dir).join("ktilhuhu");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let guard = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("app.lock"))
+        .map_err(|e| e.to_string())?;
+    guard
+        .try_lock()
+        .map_err(|_| "База занята. Проверьте, не открыта ли программа в другом окне.")?;
+    let mut app = App::init(c, Db::open(&dir.join("notes.sqlite3"))?)?;
+    app._guard = Some(guard);
+    Ok(app)
+}
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,673 @@
+use super::*;
+fn memory() -> Db {
+    Db::open(std::path::Path::new(":memory:")).unwrap()
+}
+#[test]
+fn filters() {
+    let mut n = new_note(false);
+    n.text = "Заголовок\n#Лес/Поход #лес/поход\n- [ ] план".into();
+    assert!(matches(&n, 2, "лес", "ПЛАН"));
+    assert_eq!(tags(&n.text).len(), 1);
+    n.state = 2;
+    assert!(!matches(&n, 0, "", ""));
+    assert!(matches(&n, 4, "", ""));
+}
+#[test]
+fn passwords_and_restart() -> Res<()> {
+    let path = std::env::temp_dir().join(format!("ktil-test-{}.sqlite", new_note(false).id));
+    let c = Context::default();
+    let mut a = App::init(&c, Db::open(&path)?)?;
+    a.create()?;
+    a.notes[0].text = "UniqueSecret_Проверка".into();
+    a.dirty = true;
+    a.save()?;
+    let pw = "pass one 12345";
+    let other = "different 12345";
+    a.pw = pw.into();
+    a.repeat = pw.into();
+    a.auth(false, true)?;
+    assert!(a.db.unlock(false, "wrong password").is_err());
+    a.old = pw.into();
+    a.pw = other.into();
+    a.repeat = other.into();
+    a.auth(false, true)?;
+    assert!(a.db.unlock(false, pw).is_err());
+    a.pw = pw.into();
+    a.repeat = pw.into();
+    a.move_note = true;
+    a.auth(true, true)?;
+    assert!(a.notes.is_empty());
+    drop(a);
+    assert!(!String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains("UniqueSecret"));
+    let mut a = App::init(&c, Db::open(&path)?)?;
+    assert!(a.page == Page::Password(false, false));
+    assert!(a.notes.is_empty());
+    a.pw = other.into();
+    a.auth(false, false)?;
+    assert!(a.notes.is_empty());
+    assert!(a.db.unlock(true, other).is_err());
+    a.pw = pw.into();
+    a.auth(true, false)?;
+    assert_eq!(a.notes[0].text, "UniqueSecret_Проверка");
+    a.lock(&c)?;
+    assert!(a.notes.is_empty());
+    assert!(a.keys.iter().all(Option::is_none));
+    drop(a);
+    std::fs::remove_file(path).unwrap();
+    Ok(())
+}
+#[test]
+fn preview() {
+    let mut cpu = cpu::Painter::default();
+    let c = Context::default();
+    let mut a = App::init(&c, memory()).unwrap();
+    for s in ["Список книг\n\nСтанислав Лем — Солярис\n#книги","Домашняя сеть\n\nСхема подключения роутера\n#работа","Вечерний свет\n\nСнимки с набережной\n#фото","Заметки к проекту\n\nВыбрать шрифт для заголовков\n#работа","На выходные\n\nПроверить прогноз погоды\n#личное","Дорога к озеру\n\nВыезжаем в субботу на рассвете. До озера два часа по лесной дороге. У старого моста свернём к воде.\n\n## Взять с собой\n\n- [x] Скачать карту местности\n- [ ] Зарядить фотоаппарат\n- [ ] Заварить чай в термосе\n\n## Место для съёмки\n\nСеверный берег, где сосны растут у самой воды. Лучший свет здесь в первые полчаса после восхода.\n\n#поездки   #фото"]{
+ a.create().unwrap();a.notes[0].text=s.into();a.notes[0].stamp-=60000*(7-a.notes.len() as i64)*21;
+ }
+    a.notes[0].text = r#"# Команды для работы с проектом
+
+**Проверить версию Rust**
+```bash
+rustc --version
+```
+
+**Запустить тесты**
+```
+cargo test --locked
+```
+
+**Собрать приложение для Windows**
+```sh
+cargo build --release
+```
+
+> Готовое приложение появится в папке `target/release`.
+
+#os/windows/rust"#
+        .into();
+    a.notes[1]
+        .text
+        .push_str("\n#os/windows/rdp #os/linux #hardware #auto #os/windows/raid #job");
+    a.tab = 2;
+    a.tag_ui.start("os/windows", false);
+    a.tag_ui.selected = 1;
+    a.tag = "os/windows/rust".into();
+    a.typing = false;
+    for (i, page) in [
+        Page::Desk,
+        Page::Themes,
+        Page::Password(false, false),
+        Page::Desk,
+        Page::Themes,
+        Page::Desk,
+        Page::Tag,
+        Page::Themes,
+        Page::Desk,
+        Page::Desk,
+        Page::Password(false, false),
+        Page::Desk,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        a.page = page;
+        if i == 7 {
+            a.tab = 4;
+        }
+        if i == 3 {
+            a.info = true;
+        }
+        if i == 4 {
+            a.tab = 3
+        }
+        if i == 5 {
+            a.info = false;
+            a.tag.clear();
+            a.notes[0].text = "# Hello\n```\nhello\n```\n".into();
+        }
+        if i == 8 {
+            a.theme = 14;
+            a.notes[0].text = r#"# Заметки к релизу
+
+**Проверка сборки**   ==g:готово==
+
+```rust
+fn main() {
+    let title = "Привет, мир!";
+    println!("{}", title);
+}
+```
+
+## План работ
+
+| Задача | Статус | Срок |
+| --- | :---: | ---: |
+| Редактор | Готово | 25 дек. |
+| Тесты | В работе | 26 дек. |
+
+> Проверьте настройки перед запуском.
+
+#os/windows/rust"#
+                .into();
+        }
+        if i == 9 {
+            a.tools.begin(
+                41,
+                Id::new(("document", a.id, a.epoch)),
+                &a.notes[0].text,
+                170..170,
+            )
+        }
+        if i == 10 {
+            a.unlocking = true;
+            a.tools = Default::default()
+        }
+        if i == 11 {
+            a.tools.begin(
+                40,
+                Id::new(("document", a.id, a.epoch)),
+                &a.notes[0].text,
+                2..19,
+            )
+        }
+        let mut output = FullOutput::default();
+        for _ in 0..3 {
+            output.append(c.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 780.))),
+                    ..Default::default()
+                },
+                |ctx| a.draw(ctx).unwrap(),
+            ));
+        }
+        let mut buf = vec![0; 1240 * 780];
+        cpu.paint(&c, output, 1240, 780, &mut buf);
+        assert!(buf.iter().any(|&v| v != buf[0]));
+        let img = image::RgbImage::from_fn(1240, 780, |x, y| {
+            let v = buf[(x + y * 1240) as usize];
+            image::Rgb([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+        });
+        img.save(std::env::temp_dir().join(format!("preview{i}.png")))
+            .unwrap();
+    }
+}
+#[test]
+fn failed_write_keeps_buffer_and_ciphertext_integrity() -> Res<()> {
+    let c = Context::default();
+    let mut app = App::init(&c, memory())?;
+    app.create()?;
+    app.notes[0].text = "не потерять".into();
+    app.dirty = true;
+    app.db.0.execute_batch("PRAGMA query_only=ON").unwrap();
+    assert!(app.save().is_err() && app.dirty);
+    assert_eq!(app.notes[0].text, "не потерять");
+    app.db.0.execute_batch("PRAGMA query_only=OFF").unwrap();
+    app.save()?;
+    assert_eq!(app.db.load(false, None)?[0].text, "не потерять");
+    let k = db::Key::new([1; 32]);
+    app.db
+        .0
+        .execute_batch("INSERT INTO locks VALUES(1, X'01', X'02')")
+        .unwrap();
+    let mut n = new_note(true);
+    n.text = "скрыто".into();
+    app.db.save(&n, Some(&k))?;
+    assert!(app.db.load(true, None).is_err());
+    app.db
+        .0
+        .execute_batch("UPDATE notes SET body=zeroblob(55) WHERE secret=1")
+        .unwrap();
+    assert!(app.db.load(true, Some(&k)).is_err());
+    Ok(())
+}
+#[test]
+fn scaled_clipped_software_frame() {
+    let ctx = Context::default();
+    let mut painter = cpu::Painter::default();
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let mut input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(100., 100.))),
+            ..Default::default()
+        };
+        input
+            .viewports
+            .get_mut(&ViewportId::ROOT)
+            .unwrap()
+            .native_pixels_per_point = Some(scale);
+        let out = ctx.run(input, |c| {
+            let p = c
+                .layer_painter(LayerId::background())
+                .with_clip_rect(Rect::from_min_max(pos2(20., 20.), pos2(80., 80.)));
+            p.rect_filled(
+                Rect::from_min_max(pos2(-30., -30.), pos2(115., 115.)),
+                0,
+                Color32::from_rgb(25, 82, 130),
+            );
+        });
+        let n = (scale * 100.) as u32;
+        let mut buf = vec![0; (n * n) as usize];
+        painter.paint(&ctx, out, n, n, &mut buf);
+        assert_eq!(buf[0], 0);
+        assert_eq!(buf[((n + 1) * (n / 2)) as usize], 0x195282);
+        assert_eq!(
+            buf.iter().filter(|&&x| x != 0).count(),
+            (n * 6 / 10).pow(2) as usize
+        );
+    }
+}
+#[test]
+fn fenced_code_and_unicode() {
+    let c = Context::default();
+    let p = palette(&c, 9);
+    let mut opt = Options::get(&memory());
+    for source in [
+        "# Hello\n```\nhello\n```\n",
+        "# Hello\n```rust\nhello\n    #это_код\n```",
+        "Hello\n```\nhello",
+    ] {
+        assert_eq!(markdown::snippet(source), "hello");
+        assert!(tags(source).is_empty());
+        let job = markdown::job(source, p, 580., opt);
+        assert_eq!(job.text, source);
+        assert!(job
+            .sections
+            .iter()
+            .any(|a| job.text[a.byte_range.clone()].contains("```")
+                && a.format.color == Color32::TRANSPARENT));
+        assert!(job
+            .sections
+            .iter()
+            .any(|a| job.text[a.byte_range.clone()].contains("hello")
+                && a.format.font_id.family == FontFamily::Monospace));
+    }
+    let mut s = "Я\nпривет".to_owned();
+    let range = markdown::wrap(&mut s, 2..8, 7);
+    assert_eq!(s, "Я\n```\nпривет\n```\n");
+    assert_eq!(range, 6..12);
+    opt.hide = false;
+    assert!(markdown::job(&s, p, 570., opt)
+        .sections
+        .iter()
+        .all(|a| a.format.color != Color32::TRANSPARENT));
+}
+#[test]
+fn settings_survive_reopening() {
+    let db = memory();
+    let mut cfg = Options::get(&db);
+    cfg.tools = false;
+    cfg.expanded = true;
+    cfg.icon = 6;
+    cfg.minutes = 30;
+    cfg.code = 19.;
+    cfg.save(&db).unwrap();
+    assert!(cfg == Options::get(&db));
+}
+#[test]
+fn edit_tree_and_metadata() -> Res<()> {
+    let c = Context::default();
+    let mut a = App::init(&c, memory())?;
+    a.create()?;
+    a.notes[0].text="Заголовок\n#OS/windows/rdp #os/windows, #os/windows11\n```\n#os/windows\n```\n`#os/windows`".into();
+    a.dirty = true;
+    a.save()?;
+    a.pin_tag("os/windows/rdp")?;
+    a.tag_ui.start("os/windows", false);
+    a.tag_ui.name = "ос/винда".into();
+    a.tag_ui.selected = 1;
+    a.change_tag()?;
+    a.load(false)?;
+    assert_eq!(
+        a.notes[0].text,
+        "Заголовок\n#ос/винда/rdp #ос/винда, #os/windows11\n```\n#os/windows\n```\n`#os/windows`"
+    );
+    assert_eq!(a.tag_ui.info("ос/винда"), (1, false));
+    assert!(a.tag_ui.info("ос/винда/rdp").1);
+    a.tag_ui.start("ос/винда", true);
+    a.db.0.execute_batch("CREATE TRIGGER stop_edit BEFORE INSERT ON notes BEGIN SELECT RAISE(FAIL,'test rollback');END;").unwrap();
+    assert!(a.change_tag().is_err());
+    a.load(false)?;
+    assert_eq!(a.tag_ui.info("ос/винда").0, 1);
+    a.db.0.execute_batch("DROP TRIGGER stop_edit").unwrap();
+    a.tag_ui.start("ос/винда", true);
+    a.change_tag()?;
+    assert_eq!(a.notes.len(), 1);
+    assert_eq!(tags(&a.notes[0].text), ["os/windows11"]);
+    Ok(())
+}
+#[test]
+fn shortcut_and_secret_metadata() -> Res<()> {
+    let c = Context::default();
+    let mut a = App::init(&c, memory())?;
+    let input = |key| {
+        let mut i = RawInput::default();
+        i.modifiers = Modifiers::CTRL | Modifiers::SHIFT;
+        i.events.push(Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: i.modifiers,
+        });
+        i
+    };
+    assert_eq!(a.key_name(), "Ctrl + Shift + H");
+    let _ = c.run(input(eg::Key::Q), |ctx| a.record_key(ctx).unwrap());
+    assert_eq!(a.key_name(), "Ctrl + Shift + Q");
+    let _ = c.run(input(eg::Key::Q), |ctx| {
+        assert!(access::shortcut(ctx).is_none())
+    });
+    let mut release = input(eg::Key::Q);
+    if let Event::Key { pressed, .. } = &mut release.events[0] {
+        *pressed = false;
+    }
+    let _ = c.run(release, |_| {});
+    a = App::init(&c, a.db)?;
+    assert_eq!(a.combo, 16);
+    let pass = "private test 123";
+    a.pw = pass.into();
+    a.repeat = pass.into();
+    a.auth(true, true)?;
+    assert!(!a.zone);
+    assert!(a.keys[1].is_none());
+    let _ = c.run(input(eg::Key::Q), |ctx| a.draw(ctx).unwrap());
+    assert!(a.page == Page::Password(true, false));
+    a.pw = "bad".into();
+    assert!(a.auth(true, false).is_err());
+    assert!(!a.zone);
+    a.pw = pass.into();
+    a.auth(true, false)?;
+    assert!(a.zone);
+    a.pin_tag("secret_tag_value")?;
+    let bytes: Vec<u8> =
+        a.db.0
+            .query_row("SELECT body FROM tag_data WHERE zone=1", [], |r| r.get(0))
+            .unwrap();
+    assert!(!String::from_utf8_lossy(&bytes).contains("secret_tag_value"));
+    a.toggle_zone(&c)?;
+    assert!(!a.zone && a.keys[1].is_none());
+    assert!(a.tag_ui.entries.is_empty());
+    a.old = pass.into();
+    a.pw = "updated passphrase".into();
+    a.repeat = a.pw.clone();
+    a.auth(true, true)?;
+    a.pw = "updated passphrase".into();
+    a.auth(true, false)?;
+    assert!(a.tag_ui.info("secret_tag_value").1);
+    Ok(())
+}
+#[test]
+fn formatting_edges() {
+    let c = Context::default();
+    let p = palette(&c, 9);
+    let opts = Options::get(&memory());
+    let mut s = "Название\nвап\n\n".to_string();
+    let span = markdown::wrap(&mut s, 9..14, 3);
+    assert_eq!(s, "Название\n**вап**\n\n");
+    assert_eq!(
+        &s[markdown::byte(&s, span.start)..markdown::byte(&s, span.end)],
+        "вап"
+    );
+    markdown::wrap(&mut s, span, 3);
+    assert_eq!(s, "Название\nвап\n\n");
+    for text in [
+        "**вап\n\n**",
+        "**вап**",
+        "==g:Привет==",
+        "__Текст__",
+        "~~Текст~~",
+    ] {
+        let job = markdown::job(text, p, 500., opts);
+        assert_eq!(job.text, text);
+        assert_eq!(
+            job.sections
+                .iter()
+                .filter(|v| v.format.color == Color32::TRANSPARENT)
+                .count(),
+            2
+        );
+    }
+    let mut heading = String::from("строка");
+    for level in 1..=6 {
+        markdown::wrap(&mut heading, 1..1, 9 + level);
+        assert_eq!(heading, format!("{} строка", "#".repeat(level)))
+    }
+    assert_eq!(markdown::snippet("Test\n==sdfsdfsdf=="), "sdfsdfsdf");
+    assert_eq!(markdown::plain("[сайт](https://example.com)"), "сайт");
+}
+#[test]
+fn grids_and_code() {
+    let mut g = grid::GridEdit::blank();
+    g.cells[1][0] = "тест".into();
+    g.op(1);
+    g.op(3);
+    g.op(4);
+    g.op(6);
+    assert_eq!(g.cells.len(), 3);
+    assert_eq!(g.align.len(), 3);
+    g.align[0] = 1;
+    g.align[2] = 2;
+    let text = format!("До\n{}\nПосле", g.markdown());
+    let (check, r) = grid::GridEdit::detect(&text, "До\n".len()).unwrap();
+    assert_eq!(check.markdown(), g.markdown());
+    assert_eq!(check.markdown(), text[r].to_string());
+    assert_eq!(grid::rows(&text).len(), 4);
+    assert!(grid::rows(&format!("```\n{text}\n```")).is_empty());
+    let ctx = Context::default();
+    let palette = palette(&ctx, 9);
+    let o = Options::get(&memory());
+    for s in [
+        "```rust\nlet name = \"Я\";\n```",
+        "\n```\n-- $foo # пример\n```",
+    ] {
+        assert_eq!(markdown::job(s, palette, 510., o).text, s)
+    }
+}
+
+#[test]
+fn icon_coverage() {
+    let c = Context::default();
+    fonts(&c);
+    let _ = c.run(RawInput::default(), |ctx| {
+        ctx.fonts(|f| {
+            let font = FontId::proportional(17.);
+            for g in [
+                ic::AIRPLANE,
+                ic::ANDROID_LOGO,
+                ic::APPLE_LOGO,
+                ic::ARCHIVE,
+                ic::ARROWS_IN,
+                ic::ARROW_ELBOW_DOWN_LEFT,
+                ic::ARROW_LEFT,
+                ic::BOOK_OPEN,
+                ic::BRIEFCASE,
+                ic::CALENDAR,
+                ic::CAMERA,
+                ic::CAR,
+                ic::CARET_DOWN,
+                ic::CARET_RIGHT,
+                ic::CHAT,
+                ic::CHECK,
+                ic::CHECK_CIRCLE,
+                ic::CHECK_SQUARE,
+                ic::CLOCK,
+                ic::CLOUD,
+                ic::CODE,
+                ic::CODE_BLOCK,
+                ic::COFFEE,
+                ic::COPY,
+                ic::CPU,
+                ic::DATABASE,
+                ic::DEVICE_MOBILE,
+                ic::DOTS_THREE_VERTICAL,
+                ic::ENVELOPE,
+                ic::EYE_SLASH,
+                ic::FOLDER_OPEN,
+                ic::FRAME_CORNERS,
+                ic::GAME_CONTROLLER,
+                ic::GEAR,
+                ic::GITHUB_LOGO,
+                ic::GLOBE,
+                ic::HARD_DRIVES,
+                ic::HASH,
+                ic::HEART,
+                ic::HIGHLIGHTER,
+                ic::HOUSE,
+                ic::IMAGES,
+                ic::INFO,
+                ic::KEY,
+                ic::LAPTOP,
+                ic::LIGHTBULB,
+                ic::LIGHTNING,
+                ic::LINE_SEGMENT,
+                ic::LINK,
+                ic::LINUX_LOGO,
+                ic::LIST_BULLETS,
+                ic::LIST_NUMBERS,
+                ic::LOCK,
+                ic::LOCK_KEY,
+                ic::LOCK_OPEN,
+                ic::MAGNIFYING_GLASS,
+                ic::MAP_PIN,
+                ic::MATH_OPERATIONS,
+                ic::MONITOR,
+                ic::MOON,
+                ic::MUSIC_NOTE,
+                ic::NETWORK,
+                ic::NOTE,
+                ic::NOTEBOOK,
+                ic::NOTE_PENCIL,
+                ic::NUMBER_SQUARE_FIVE,
+                ic::NUMBER_SQUARE_FOUR,
+                ic::NUMBER_SQUARE_ONE,
+                ic::NUMBER_SQUARE_SIX,
+                ic::NUMBER_SQUARE_THREE,
+                ic::NUMBER_SQUARE_TWO,
+                ic::PAINT_BRUSH,
+                ic::PALETTE,
+                ic::PENCIL_SIMPLE,
+                ic::PUSH_PIN,
+                ic::QUOTES,
+                ic::SHIELD,
+                ic::SIDEBAR,
+                ic::SLIDERS_HORIZONTAL,
+                ic::SQUARE,
+                ic::STACK,
+                ic::STAR,
+                ic::TABLE,
+                ic::TERMINAL,
+                ic::TEXT_AA,
+                ic::TEXT_B,
+                ic::TEXT_H,
+                ic::TEXT_ITALIC,
+                ic::TEXT_STRIKETHROUGH,
+                ic::TEXT_SUPERSCRIPT,
+                ic::TEXT_UNDERLINE,
+                ic::TRASH,
+                ic::TREE,
+                ic::WARNING_CIRCLE,
+                ic::WIFI_HIGH,
+                ic::WINDOWS_LOGO,
+                ic::WRENCH,
+                "…",
+                "—",
+            ] {
+                assert!(f.has_glyphs(&font, g), "Missing {g:?}");
+            }
+        });
+    });
+}
+#[test]
+fn editor_keyboard_and_caption() {
+    let c = Context::default();
+    let mut app = App::init(&c, memory()).unwrap();
+    app.create().unwrap();
+    let id = Id::new(("document", app.id, app.epoch));
+    app.notes[0].text = "Test\nПривет".into();
+    let frame = |app: &mut App, events: Vec<Event>| {
+        c.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(950., 600.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx).unwrap(),
+        )
+    };
+    frame(&mut app, vec![]);
+    frame(&mut app, vec![]);
+    markdown::cursor(&c, id, 5..11);
+    let key = |key, pressed, modifiers| Event::Key {
+        key,
+        pressed,
+        modifiers,
+        repeat: false,
+        physical_key: Some(key),
+    };
+    frame(&mut app, vec![key(eg::Key::B, true, Modifiers::CTRL)]);
+    assert_eq!(app.notes[0].text, "Test\n**Привет**");
+    markdown::cursor(&c, id, 13..13);
+    frame(&mut app, vec![key(eg::Key::Enter, true, Modifiers::NONE)]);
+    assert_eq!(app.notes[0].text, "Test\n**Привет**\n");
+    markdown::cursor(&c, id, 7..13);
+    frame(&mut app, vec![key(eg::Key::K, true, Modifiers::CTRL)]);
+    assert!(app.tools.busy());
+    assert_eq!(app.notes[0].text, "Test\n**Привет**\n");
+    app.tools = Default::default();
+    let pos = pos2(926., 15.);
+    let ptr = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&mut app, vec![Event::PointerMoved(pos), ptr(true)]);
+    let o = frame(&mut app, vec![ptr(false)]);
+    assert!(o.viewport_output[&ViewportId::ROOT]
+        .commands
+        .contains(&ViewportCommand::Close));
+}
+#[test]
+fn lists_and_heading_menu() {
+    let c = Context::default();
+    let mut app = App::init(&c, memory()).unwrap();
+    app.create().unwrap();
+    let id = Id::new(("document", app.id, app.epoch));
+    app.notes[0].text = "Test\n1. шаг".into();
+    let mut frame = |events: Vec<Event>| {
+        c.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(950., 600.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| app.draw(ctx).unwrap(),
+        )
+    };
+    frame(vec![]);
+    frame(vec![]);
+    markdown::cursor(&c, id, 11..11);
+    let enter = |pressed| Event::Key {
+        key: eg::Key::Enter,
+        physical_key: Some(eg::Key::Enter),
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    };
+    frame(vec![enter(true)]);
+    frame(vec![enter(false)]);
+    let pos = pos2(585., 572.);
+    let ptr = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    frame(vec![Event::PointerMoved(pos), ptr(true)]);
+    frame(vec![ptr(false)]);
+    frame(vec![]);
+    let out = frame(vec![]);
+    assert_eq!(app.notes[0].text, "Test\n1. шаг\n2. ");
+    assert!(out.shapes.iter().any(
+        |shape| matches!(&shape.shape,epaint::Shape::Text(t) if t.galley.text()=="Заголовок 6")
+    ));
+}
