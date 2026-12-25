@@ -1,0 +1,17 @@
+/target/
+/.codex/
+/generated_images/
+*.exe
+*.zip
+*.sqlite3
+*.sqlite3-*
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+*.log
+.env
+.env.*
+/SHA256.txt
+.DS_Store
+Thumbs.db
