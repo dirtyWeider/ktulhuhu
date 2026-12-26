@@ -2,8 +2,10 @@
 mod access;
 mod chrome;
 mod db;
+mod find;
 mod grid;
 mod markdown;
+mod media;
 mod panes;
 mod prefs;
 mod tagui;
@@ -114,7 +116,7 @@ impl App {
                 r.get::<_, usize>(0)
             })
             .unwrap_or(9)
-            .min(15);
+            .min(THEMES.len() - 1);
         let options = Options::get(&db);
         let logo = if options.icon == 0 {
             logo
@@ -295,6 +297,7 @@ impl App {
             n.secret = !dest;
             return Err(e);
         }
+        self.tools = Default::default();
         self.notes.remove(i);
         self.query.zeroize();
         self.tag.zeroize();
@@ -401,7 +404,7 @@ impl App {
         if c.input(|i| i.key_pressed(eg::Key::F11)) {
             self.focus = !self.focus
         }
-        if c.input(|i| i.modifiers.ctrl && i.key_pressed(eg::Key::F)) {
+        if c.input(|i| find::shortcut(i, true)) {
             self.focus = false;
             self.search = true;
         }
@@ -413,6 +416,51 @@ impl App {
                 return Ok(());
             }
             self.list(c, p)?
+        }
+        if !self.tools.busy() && c.input(|i| !i.raw.dropped_files.is_empty()) {
+            if self.current().is_none() {
+                self.create()?
+            }
+            if let Some(i) = self.current() {
+                let id = Id::new(("document", self.id, self.epoch));
+                let n = &mut self.notes[i];
+                let pos = markdown::byte(&n.text, markdown::selection(c, id, &n.text).end);
+                let mut at = n.text[pos..]
+                    .find('\n')
+                    .map_or(n.text.len(), |i| pos + i + 1);
+                if let Some((_, span)) = grid::GridEdit::detect(&n.text, pos) {
+                    at = (span.end + 1).min(n.text.len())
+                }
+                if n.text[..at]
+                    .lines()
+                    .filter(|l| l.trim_start().starts_with("```"))
+                    .count()
+                    % 2
+                    == 1
+                {
+                    let mut end = at;
+                    let mut closed = false;
+                    for l in n.text[at..].split_inclusive('\n') {
+                        end += l.len();
+                        if l.trim_start().starts_with("```") {
+                            at = end;
+                            closed = true;
+                            break;
+                        }
+                    }
+                    if !closed {
+                        return Err("Сначала закройте блок кода".into());
+                    }
+                }
+                let caret = media::insert(
+                    n,
+                    at,
+                    c.input_mut(|i| std::mem::take(&mut i.raw.dropped_files)),
+                )?;
+                self.dirty = true;
+                n.stamp = now();
+                markdown::cursor(c, id, caret..caret);
+            }
         }
         self.editor(c, p)?;
         if self.dirty {

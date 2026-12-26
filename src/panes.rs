@@ -108,11 +108,6 @@ impl App {
             .frame(Frame::new().fill(p.side).inner_margin(9))
             .show(c, |u| {
                 u.horizontal(|u| {
-                    u.add(
-                        eg::Image::new(&self.logo)
-                            .fit_to_exact_size(vec2(24., 24.))
-                            .corner_radius(7),
-                    );
                     u.with_layout(Layout::right_to_left(Align::Center), |u| {
                         if icon(u, ic::SLIDERS_HORIZONTAL, "Настройки", p.ac) {
                             self.page = Page::Themes
@@ -317,7 +312,12 @@ impl App {
                         Label::new(RichText::new(head).font(bold(15.))).truncate(),
                     );
                     u.with_layout(Layout::right_to_left(Align::Center), |u| {
-                        if circle(u, p, ic::MAGNIFYING_GLASS, "Поиск   Ctrl+F") {
+                        if circle(
+                            u,
+                            p,
+                            ic::MAGNIFYING_GLASS,
+                            "Поиск по заметкам   Ctrl+Shift+F",
+                        ) {
                             self.search = !self.search;
                             if !self.search {
                                 self.query.clear()
@@ -334,8 +334,7 @@ impl App {
                             .margin(Margin::same(7))
                             .hint_text("Поиск по заметкам"),
                     );
-                    if r.ctx
-                        .input(|i| i.modifiers.ctrl && i.key_pressed(eg::Key::F))
+                    if r.ctx.input(|i| find::shortcut(i, true))
                         || r.ctx.memory(|m| m.focused().is_none()) && self.query.is_empty()
                     {
                         r.request_focus()
@@ -462,6 +461,11 @@ impl App {
                 };
                 let n = &mut self.notes[i];
                 let id = Id::new(("document", n.id, self.epoch));
+                if self.tools.document != Some(id) {
+                    self.tools.cell = None;
+                    self.tools.range_selection = None;
+                    self.tools.document = Some(id);
+                }
                 u.horizontal(|u| {
                     if self.focus && icon(u, ic::ARROWS_IN, "Показать панели", p.ac) {
                         self.focus = false
@@ -475,6 +479,8 @@ impl App {
                                 u.spacing_mut().item_spacing.x = 5.;
                                 u.visuals_mut().widgets.inactive.weak_bg_fill =
                                     Color32::TRANSPARENT;
+                                u.visuals_mut().widgets.hovered.weak_bg_fill = mix(p.bg, p.ac, 28);
+                                u.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
                                 u.menu_button(
                                     RichText::new(ic::DOTS_THREE_VERTICAL).size(21.).color(p.ac),
                                     |u| {
@@ -518,6 +524,10 @@ impl App {
                                         }
                                     },
                                 );
+                                if icon(u, ic::MAGNIFYING_GLASS, "Найти в заметке   Ctrl+F", p.ac)
+                                {
+                                    self.tools.find.open(id);
+                                }
                                 if icon(u, ic::INFO, "Статистика", p.ac) {
                                     self.info = !self.info
                                 }
@@ -532,7 +542,8 @@ impl App {
                                 }
                                 if u.add(
                                     Button::new(RichText::new("B I U").font(bold(13.)).color(p.ac))
-                                        .frame(false),
+                                        .frame(true)
+                                        .min_size(vec2(42., 28.)),
                                 )
                                 .on_hover_text("Панель форматирования")
                                 .clicked()
@@ -543,36 +554,71 @@ impl App {
                             });
                     });
                 });
+                if u.input(|i| !i.raw.hovered_files.is_empty()) {
+                    let r = u.available_rect_before_wrap().shrink(5.);
+                    let layer = c.layer_painter(LayerId::new(Order::Foreground, id.with("drop")));
+                    layer.rect(
+                        r,
+                        12,
+                        p.bg.gamma_multiply(0.90),
+                        Stroke::new(2., p.ac),
+                        StrokeKind::Inside,
+                    );
+                    layer.text(
+                        r.center() - vec2(0., 27.),
+                        Align2::CENTER_CENTER,
+                        ic::IMAGE,
+                        FontId::proportional(32.),
+                        p.ac,
+                    );
+                    layer.text(
+                        r.center() + vec2(0., 12.),
+                        Align2::CENTER_CENTER,
+                        "Добавить изображение",
+                        bold(17.),
+                        p.fg,
+                    );
+                    layer.text(
+                        r.center() + vec2(0., 40.),
+                        Align2::CENTER_CENTER,
+                        "PNG, JPEG, WebP, BMP",
+                        FontId::proportional(13.),
+                        p.dim,
+                    );
+                }
                 let w = u.available_width();
-                let pad = (((w - self.options.width) / 2.).max(w * 0.06)).min(126.);
+                let width = self.options.width.min((w - 32.).max(60.));
+                self.tools.find.bar(u, id, &n.text, p, self.tools.busy());
                 self.tools.keys(c, id);
                 let mut change = false;
                 u.add_space(7.);
-                Frame::new()
-                    .inner_margin(Margin::symmetric(pad as i8, 0))
-                    .show(u, |u| {
-                        let h = (u.available_height() - if self.options.tools { 50. } else { 6. })
-                            .max(100.);
-                        ScrollArea::vertical()
-                            .id_salt((id, "scroll"))
-                            .auto_shrink([false, false])
-                            .max_height(h)
-                            .show(u, |u| {
-                                change = markdown::edit(
-                                    u,
-                                    n,
-                                    id,
-                                    p,
-                                    self.options,
-                                    self.typing,
-                                    &mut self.tools,
-                                );
-                                self.typing = false;
-                            });
-                    });
+                let mut column = u.available_rect_before_wrap();
+                column.min.x += (w - width) * 0.5;
+                column.max.x = column.min.x + width;
+                u.scope_builder(UiBuilder::new().max_rect(column), |u| {
+                    let h = (u.available_height() - if self.options.tools { 50. } else { 6. })
+                        .max(100.);
+                    ScrollArea::vertical()
+                        .id_salt((id, "scroll"))
+                        .auto_shrink([false, false])
+                        .max_height(h)
+                        .show(u, |u| {
+                            change = markdown::edit(
+                                u,
+                                n,
+                                id,
+                                p,
+                                self.options,
+                                self.typing,
+                                &mut self.tools,
+                            );
+                            self.typing = false;
+                        });
+                });
                 let shown = self.options.tools;
+                let hide = self.options.hide;
                 change |= self.tools.bar(u, n, id, p, &mut self.options);
-                if shown != self.options.tools {
+                if shown != self.options.tools || hide != self.options.hide {
                     result = self.options.save(&self.db)
                 }
                 if change {

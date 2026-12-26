@@ -222,6 +222,7 @@ impl App {
                         i,
                         Note {
                             id: n.id,
+                            images: n.images.clone(),
                             secret: n.secret,
                             text,
                             pin: n.pin,

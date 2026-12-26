@@ -257,7 +257,7 @@ impl App {
  u.add_space(24.);u.label(RichText::new("Вечер у озера").font(bold(self.options.size+9.)));label(u,"Небо темнеет, и на воде загораются огни.",self.options.size,p.fg);u.label(RichText::new("println!(\"Hello\");").monospace().size(self.options.code).color(p.ac));u.add_space(18.);
  if u.button("По умолчанию").clicked(){self.options.size=15.;self.options.code=14.;self.options.spacing=1.5;self.options.width=705.;}
  }
- 2=>{for row in 0..8{u.horizontal(|u|{
+ 2=>{for row in 0..THEMES.len()/2{u.horizontal(|u|{
  for i in [row*2,row*2+1]{let(t,_,b,f,a)=THEMES[i];
  let (r,res)=u.allocate_exact_size(vec2(286.,122.),Sense::click());let paint=u.painter();paint.rect_filled(r,12,rgb(b));
  let pos=r.min+vec2(16.,15.);

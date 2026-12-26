@@ -10,6 +10,7 @@ pub type Res<T> = Result<T, String>;
 pub struct Note {
     pub id: i64,
     pub secret: bool,
+    pub images: crate::media::Images,
     pub text: String,
     pub pin: bool,
     pub state: i32,
@@ -118,10 +119,12 @@ impl Db {
             if let Some(key) = k {
                 b = crypt(key, id, &b, false)?
             }
+            let (text, images) = crate::media::unpack(b)?;
             v.push(Note {
                 id,
                 secret: z,
-                text: String::from_utf8(b).map_err(|_| "Неверный формат")?,
+                text,
+                images,
                 pin: r.get(2).map_err(err)?,
                 state: r.get(3).map_err(err)?,
                 stamp: r.get(4).map_err(err)?,
@@ -130,9 +133,10 @@ impl Db {
         Ok(v)
     }
     fn put(c: &Connection, n: &Note, k: Option<&Key>) -> Res<()> {
+        let body = crate::media::pack(n);
         let b = match k {
-            Some(key) => crypt(key, n.id, n.text.as_bytes(), true)?,
-            None if !n.secret => n.text.as_bytes().to_vec(),
+            Some(key) => crypt(key, n.id, &body, true)?,
+            None if !n.secret => body.to_vec(),
             _ => return Err("Раздел закрыт".into()),
         };
         c.execute(
@@ -228,6 +232,7 @@ pub fn new_note(secret: bool) -> Note {
         id: (OsRng.next_u64() >> 1) as i64,
         secret,
         text: String::new(),
+        images: Default::default(),
         pin: false,
         state: 0,
         stamp: now(),

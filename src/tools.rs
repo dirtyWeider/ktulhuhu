@@ -9,7 +9,11 @@ pub struct Tools {
     range: Span,
     title: String,
     address: String,
-    grid: GridEdit,
+    pub find: find::Find,
+    pub media: media::Cache,
+    pub range_selection: Option<(Id, (usize, usize), (usize, usize))>,
+    pub document: Option<Id>,
+    pub cell: Option<(Id, usize, usize, usize)>,
     error: String,
 }
 fn menu(
@@ -112,7 +116,9 @@ impl Tools {
         self.kind != 0
     }
     pub fn keys(&mut self, c: &Context, id: Id) {
-        if self.busy() || !c.memory(|m| m.has_focus(id)) {
+        if self.busy()
+            || !c.memory(|m| m.has_focus(id) || self.cell.is_some_and(|(cid, ..)| m.has_focus(cid)))
+        {
             return;
         }
         use egui::Key as K;
@@ -160,17 +166,7 @@ impl Tools {
             range: a..b,
             ..Default::default()
         };
-        if kind == 41 {
-            if let Some((grid, range)) = GridEdit::detect(source, a) {
-                self.grid = grid;
-                self.range = range
-            } else {
-                self.grid = GridEdit::blank();
-                if a != b {
-                    self.grid.cells[1][0] = source[a..b].replace('\n', " ")
-                }
-            }
-        } else if let Some((start, end, caption, url)) = markdown::link_at(source, Some(a))
+        if let Some((start, end, caption, url)) = markdown::link_at(source, Some(a))
             .filter(|(l, r, _, _)| b <= *r && source[*l..].starts_with('!') == (kind == 42))
         {
             self.range = start..end;
@@ -196,9 +192,7 @@ impl Tools {
                     .inner_margin(18),
             )
             .show(c, |u| {
-                if self.kind == 41 {
-                    self.grid.ui(u, p)
-                } else {
+                {
                     u.set_width(362.);
                     u.vertical_centered(|u| {
                         u.label(
@@ -263,26 +257,7 @@ impl Tools {
                 *self = Default::default();
                 return false;
             }
-            let insert = if self.kind == 41 {
-                if self
-                    .grid
-                    .cells
-                    .iter()
-                    .flatten()
-                    .any(|v| v.contains(['|', '\n']))
-                {
-                    self.error = "Уберите вертикальную черту и переносы из ячеек".into();
-                    return false;
-                }
-                let mut s = self.grid.markdown();
-                if r.start > 0 && !n.text[..r.start].ends_with('\n') {
-                    s.insert(0, '\n')
-                }
-                if !n.text[r.end..].starts_with('\n') {
-                    s.push('\n')
-                }
-                s
-            } else {
+            let insert = {
                 let url = self.address.trim();
                 if url.is_empty() || self.title.contains([']', '[']) {
                     self.error = "Проверьте адрес и скобки в заголовке".into();
@@ -419,7 +394,53 @@ impl Tools {
             opts.tools = false;
             return false;
         }
+        if let Some((cid, off, row, col)) = self.cell {
+            if let Some((mut grid, range)) = GridEdit::detect(&n.text, off) {
+                if let Some(text) = grid.cells.get_mut(row).and_then(|r| r.get_mut(col)) {
+                    if matches!(action,3..=5|8|20..=21|30..=35) {
+                        let new = markdown::wrap(text, selection(&c, cid, text), action);
+                        n.text.replace_range(range, &grid.markdown());
+                        markdown::cursor(&c, cid, new);
+                        return true;
+                    }
+                    if action == 41 {
+                        grid.row = row;
+                        grid.op(1);
+                        n.text.replace_range(range, &grid.markdown());
+                        let table = grid::count(&n.text[..off]);
+                        markdown::cursor(&c, grid::cell_id(id, table, row + 1, col), 0..0);
+                        return true;
+                    }
+                    return false;
+                }
+            }
+        }
         let span = selection(&c, id, &n.text);
+        if action == 41 {
+            let at = byte(&n.text, span.start);
+            let end = byte(&n.text, span.end);
+            if let Some((_, range)) = GridEdit::detect(&n.text, at) {
+                let table = grid::count(&n.text[..range.start]);
+                opts.hide = true;
+                markdown::cursor(&c, grid::cell_id(id, table, 0, 0), 0..0);
+                return false;
+            }
+            let mut grid = GridEdit::blank();
+            grid.cells[1][0] = grid::clean(&n.text[at..end]);
+            let table = grid::count(&n.text[..at]);
+            let prefix = if at == 0 || n.text[..at].ends_with("\n\n") {
+                ""
+            } else if n.text[..at].ends_with('\n') {
+                "\n"
+            } else {
+                "\n\n"
+            };
+            let insert = format!("{prefix}{}\n\n", grid.markdown());
+            n.text.replace_range(at..end, &insert);
+            opts.hide = true;
+            markdown::cursor(&c, grid::cell_id(id, table, 0, 0), 0..9);
+            return true;
+        }
         if action >= 40 {
             self.begin(action, id, &n.text, span);
             c.request_repaint();

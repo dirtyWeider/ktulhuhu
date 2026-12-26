@@ -1,6 +1,6 @@
 [package]
 name = "ktilhuhu"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 rust-version = "1.89"
 
@@ -14,7 +14,7 @@ rusqlite = {version="0.33",features=["bundled"]}
 argon2="0.5"
 chacha20poly1305="0.10"
 zeroize="1"
-image={version="=0.25.6",default-features=false,features=["png"]}
+image={version="=0.25.6",default-features=false,features=["png","jpeg","webp","bmp"]}
 [profile.release]
 strip=true
 opt-level=2

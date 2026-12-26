@@ -151,12 +151,26 @@ fn main() {
                 .into();
         }
         if i == 9 {
-            a.tools.begin(
-                41,
-                Id::new(("document", a.id, a.epoch)),
-                &a.notes[0].text,
-                170..170,
-            )
+            a.theme = 16;
+            a.notes[0].text=r#"# Режимы подключения
+
+> ⚠️ **Важно**
+> - Проверьте конфигурацию перед переключением.
+> - Длинный текст предупреждения переносится на следующую строку с общей полосой слева и сохраняет читаемость.
+
+## Доступные режимы
+
+| Режим | Код | Описание |
+| --- | :---: | --- |
+| **Dedicated** | `00` | Отдельный сетевой интерфейс |
+| **Shared** | `01` | Подключение через общий порт |
+| **FailOver** | `02` | Автоматическое переключение на резервный интерфейс |
+
+- `00` → Dedicated
+- `01` → Shared
+- `02` → FailOver
+
+#сеть"#.into();
         }
         if i == 10 {
             a.unlocking = true;
@@ -670,4 +684,169 @@ fn lists_and_heading_menu() {
     assert!(out.shapes.iter().any(
         |shape| matches!(&shape.shape,epaint::Shape::Text(t) if t.galley.text()=="Заголовок 6")
     ));
+}
+
+#[test]
+fn inline_table_input_and_selection() {
+    let c = Context::default();
+    let mut a = App::init(&c, memory()).unwrap();
+    a.create().unwrap();
+    a.notes[0].text = format!("Заметка\n{}\nКонец", grid::GridEdit::blank().markdown());
+    let id = Id::new(("document", a.id, a.epoch));
+    let frame = |a: &mut App, events: Vec<Event>| {
+        c.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 780.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| a.draw(ctx).unwrap(),
+        )
+    };
+    frame(&mut a, vec![]);
+    frame(&mut a, vec![]);
+    let cell = grid::cell_id(id, 0, 1, 0);
+    let pos = c.read_response(cell).unwrap().rect.center();
+    let click = |pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    frame(&mut a, vec![Event::PointerMoved(pos), click(true)]);
+    frame(&mut a, vec![click(false)]);
+    assert!(c.memory(|m| m.has_focus(cell)));
+    frame(&mut a, vec![Event::Text("Привет".into())]);
+    assert!(a.notes[0].text.contains("| Привет |"));
+    markdown::cursor(&c, cell, 0..6);
+    let press = |key, modifiers| Event::Key {
+        key,
+        modifiers,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+    };
+    frame(&mut a, vec![press(eg::Key::B, Modifiers::CTRL)]);
+    assert!(a.notes[0].text.contains("| **Привет** |"));
+    frame(&mut a, vec![press(eg::Key::Tab, Modifiers::NONE)]);
+    frame(&mut a, vec![Event::Text("42".into())]);
+    assert!(
+        a.notes[0].text.contains("| **Привет** | 42 |"),
+        "{}",
+        a.notes[0].text
+    );
+    frame(&mut a, vec![press(eg::Key::Enter, Modifiers::NONE)]);
+    frame(&mut a, vec![Event::Text("43".into())]);
+    assert!(
+        a.notes[0].text.ends_with("|  | 43 |\nКонец"),
+        "{}",
+        a.notes[0].text
+    );
+    assert!(!a.tools.busy());
+    frame(&mut a, vec![]);
+    for (r, col, m) in [(1, 0, Modifiers::NONE), (2, 1, Modifiers::SHIFT)] {
+        let pos = c
+            .read_response(grid::cell_id(id, 0, r, col))
+            .unwrap()
+            .rect
+            .center();
+        let click = |pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: m,
+        };
+        for pressed in [true, false] {
+            let _ = c.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 780.))),
+                    events: vec![Event::PointerMoved(pos), click(pressed)],
+                    modifiers: m,
+                    ..Default::default()
+                },
+                |ctx| a.draw(ctx).unwrap(),
+            );
+        }
+    }
+    let out = frame(&mut a, vec![Event::Copy]);
+    assert!(out
+        .platform_output
+        .commands
+        .iter()
+        .any(|cmd| matches!(cmd,OutputCommand::CopyText(t) if t=="**Привет**\t42\n\t43")));
+}
+
+#[test]
+fn search_utf8_and_column_width() {
+    let t = "İ_МЁД и мёд";
+    let hits = find::occurrences(t, "мЁд");
+    assert_eq!(hits.len(), 2);
+    assert_eq!(&t[hits[1].clone()], "мёд");
+    assert_eq!(markdown::plain("> ⚠️ **Важно**"), "⚠ Важно");
+    assert_eq!(THEMES.len(), 32);
+    assert!(THEMES.iter().all(|t| t.0.is_ascii()));
+    let c = Context::default();
+    let mut a = App::init(&c, memory()).unwrap();
+    a.create().unwrap();
+    a.focus = true;
+    a.options.width = 510.;
+    a.notes[0].text = "Заголовок\nСтрока".into();
+    let id = Id::new(("document", a.id, a.epoch));
+    for size in [1200., 2100.] {
+        for _ in 0..2 {
+            let _ = c.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(size, 780.))),
+                    ..Default::default()
+                },
+                |ctx| a.draw(ctx).unwrap(),
+            );
+        }
+        let rect = c.read_response(id).unwrap().rect;
+        assert!((rect.center().x - size * 0.5).abs() < 2., "{rect:?}");
+        assert!((rect.width() - 510.).abs() < 2., "{rect:?}");
+    }
+}
+
+#[test]
+fn drop_reopen_and_rekey() -> Res<()> {
+    let base = std::env::temp_dir().join(format!("photo-{}", new_note(false).id));
+    let file = base.with_extension("png");
+    let path = base.with_extension("sqlite");
+    let bytes = include_bytes!("../icon.png");
+    std::fs::write(&file, bytes).unwrap();
+    let c = Context::default();
+    let mut a = App::init(&c, Db::open(&path)?)?;
+    a.create()?;
+    a.notes[0].text = "Фото".into();
+    let _ = c.run(
+        RawInput {
+            dropped_files: vec![DroppedFile {
+                path: Some(file.clone()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        |ctx| a.draw(ctx).unwrap(),
+    );
+    std::fs::remove_file(file).unwrap();
+    assert!(a.notes[0].text.starts_with("Фото\n![Фото](ktilhuhu:"));
+    drop(a);
+    let mut db = Db::open(&path)?;
+    let first = db.password(false, "photo password", None)?;
+    let second = db.password(false, "changed password", Some(&first))?;
+    assert!(db.load(false, Some(&first)).is_err());
+    let mut notes = db.load(false, Some(&second))?;
+    assert_eq!(notes[0].images.values().next().unwrap().as_slice(), bytes);
+    assert!(!std::fs::read(&path)
+        .unwrap()
+        .windows(24)
+        .any(|w| w == &bytes[..24]));
+    notes[0].text.clear();
+    db.save(&notes[0], Some(&second))?;
+    assert!(db.load(false, Some(&second))?[0].images.is_empty());
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+    assert!(media::unpack(b"\xffKTI1\x01".to_vec()).is_err());
+    Ok(())
 }

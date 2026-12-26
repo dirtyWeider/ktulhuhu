@@ -4,6 +4,7 @@ pub const HUES: [u32; 6] = [0x76bdaf, 0x52cf7b, 0xf55c67, 0x5bafff, 0xffc448, 0x
 pub const MARKS: [&str; 6] = ["==", "==g:", "==r:", "==b:", "==y:", "==p:"];
 pub fn plain(t: &str) -> String {
     let mut s = t.trim_start_matches(['#', '>', ' ']).to_string();
+    s.retain(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}' | '\u{200d}'));
     for m in MARKS
         .iter()
         .rev()
@@ -52,7 +53,21 @@ pub fn snippet(s: &str) -> String {
     }
     String::new()
 }
+#[cfg(test)]
 pub fn job(s: &str, p: Palette, w: f32, o: Options) -> LayoutJob {
+    layout(s, p, w, o, None, None)
+}
+pub fn cell(s: &str, p: Palette, w: f32, o: Options, header: bool) -> LayoutJob {
+    layout(s, p, w, o, Some(header), None)
+}
+fn layout(
+    s: &str,
+    p: Palette,
+    w: f32,
+    o: Options,
+    cell: Option<bool>,
+    doc: Option<(&egui::text::Fonts, &media::Cache)>,
+) -> LayoutJob {
     let mut j = LayoutJob::default();
     j.wrap.max_width = w;
     let mut code = false;
@@ -61,24 +76,38 @@ pub fn job(s: &str, p: Palette, w: f32, o: Options) -> LayoutJob {
     let mut under = false;
     let mut strike = false;
     let mut mark = None;
-    let tables = if o.hide {
+    let tables = if o.hide && cell.is_none() {
         grid::rows(s)
     } else {
         Default::default()
     };
     let mut at = 0;
     for (i, l) in s.split_inclusive('\n').enumerate() {
-        let fence = l.trim_start().starts_with("```");
+        let fence = cell.is_none() && l.trim_start().starts_with("```");
         let hashes = l.bytes().take_while(|b| *b == b'#').count();
-        let h = (1..=6).contains(&hashes) && l.as_bytes().get(hashes) == Some(&b' ');
+        let h =
+            cell.is_none() && (1..=6).contains(&hashes) && l.as_bytes().get(hashes) == Some(&b' ');
         at += l.len();
-        if let Some((_, _, idx)) = tables.get(&(at - l.len())) {
+        let table = tables.get(&(at - l.len()));
+        let photo = if o.hide && !code {
+            doc.and_then(|(_, cache)| cache.picture(l, w))
+        } else {
+            None
+        };
+        if photo.is_some() || table.is_some() {
+            let row_height = if let Some((_, size)) = photo {
+                size.y + 14.
+            } else if let (Some((cells, weights, idx)), Some((fonts, _))) = (table, doc) {
+                grid::height(fonts, cells, weights, w, p, o, *idx == 0)
+            } else {
+                o.size + 19.
+            };
             j.append(
                 l,
                 0.,
                 TextFormat {
                     font_id: FontId::proportional(0.1),
-                    line_height: Some(if *idx == 1 { 1. } else { o.size + 19. }),
+                    line_height: Some(row_height),
                     color: Color32::TRANSPARENT,
                     ..Default::default()
                 },
@@ -92,8 +121,9 @@ pub fn job(s: &str, p: Palette, w: f32, o: Options) -> LayoutJob {
             .take_while(|l| !l.trim_start().starts_with("```"))
             .collect::<Vec<_>>()
             .join("\n");
-        let big = (i == 0 && !l.starts_with("- [") && !l.starts_with("> ") && !l.starts_with("- "))
-            || l.starts_with("# ");
+        let big = cell.is_none()
+            && ((i == 0 && !l.starts_with("- [") && !l.starts_with("> ") && !l.starts_with("- "))
+                || l.starts_with("# "));
         let size = o.size;
         let height = size * o.spacing;
         let mut add = |t: &str,
@@ -146,13 +176,13 @@ pub fn job(s: &str, p: Palette, w: f32, o: Options) -> LayoutJob {
             }
             continue;
         }
-        if o.hide && l.trim() == "---" {
+        if cell.is_none() && o.hide && l.trim() == "---" {
             add(l, 0., FontId::proportional(1.), clear, height, clear, false);
             continue;
         }
-        let quote = l.starts_with("> ");
+        let quote = cell.is_none() && (l.starts_with("> ") || l.trim_end() == ">");
         let mut text = l;
-        if o.hide && (l.starts_with("- [ ] ") || l.starts_with("- [x] ")) {
+        if cell.is_none() && o.hide && (l.starts_with("- [ ] ") || l.starts_with("- [x] ")) {
             add(
                 &l[..6],
                 20.,
@@ -164,10 +194,10 @@ pub fn job(s: &str, p: Palette, w: f32, o: Options) -> LayoutJob {
             );
             text = &l[6..];
         } else if o.hide && (h || quote) {
-            let start = l.find(' ').unwrap() + 1;
+            let start = l.find(' ').map_or(1, |i| i + 1);
             add(
                 &l[..start],
-                if quote { 18. } else { 0. },
+                0.,
                 FontId::proportional(1.),
                 clear,
                 1.,
@@ -180,8 +210,6 @@ pub fn job(s: &str, p: Palette, w: f32, o: Options) -> LayoutJob {
             size + [0., 13., 9., 6., 4., 2., 0.][hashes]
         } else if big {
             size + 13.
-        } else if h {
-            size + 3.
         } else {
             size
         };
@@ -195,6 +223,20 @@ pub fn job(s: &str, p: Palette, w: f32, o: Options) -> LayoutJob {
         let mut mono = false;
         drop(add);
         while !text.is_empty() {
+            if let Some(ch @ ('\u{fe0f}' | '\u{fe0e}' | '\u{200d}')) = text.chars().next() {
+                j.append(
+                    &text[..ch.len_utf8()],
+                    0.,
+                    TextFormat {
+                        font_id: FontId::proportional(0.1),
+                        color: clear,
+                        line_height: Some(lh),
+                        ..Default::default()
+                    },
+                );
+                text = &text[ch.len_utf8()..];
+                continue;
+            }
             if o.hide && !mono && (text.starts_with('[') || text.starts_with("![")) {
                 if let Some((0, b, caption, _)) = link_at(text, Some(0)) {
                     let begin = if text.starts_with('!') { 2 } else { 1 };
@@ -254,7 +296,7 @@ pub fn job(s: &str, p: Palette, w: f32, o: Options) -> LayoutJob {
                     }
                     j.append(
                         &text[..len],
-                        0.,
+                        if t == "`" && o.hide { 3. } else { 0. },
                         TextFormat {
                             font_id: FontId::proportional(if o.hide { 0.1 } else { size }),
                             color: if o.hide { clear } else { p.dim },
@@ -269,22 +311,34 @@ pub fn job(s: &str, p: Palette, w: f32, o: Options) -> LayoutJob {
             let len = text
                 .char_indices()
                 .skip(1)
-                .find(|(_, ch)| matches!(ch, '*' | '=' | '`' | '~' | '_' | '[' | '!'))
+                .find(|(_, ch)| {
+                    matches!(
+                        ch,
+                        '*' | '='
+                            | '`'
+                            | '~'
+                            | '_'
+                            | '['
+                            | '!'
+                            | '\u{fe0f}'
+                            | '\u{fe0e}'
+                            | '\u{200d}'
+                    )
+                })
                 .map_or(text.len(), |(i, _)| i);
             let chunk = &text[..len];
             for word in chunk.split_inclusive(char::is_whitespace) {
-                let tag = word.starts_with('#') && word.trim().len() > 1 && !h && !mono;
+                let tag =
+                    cell.is_none() && word.starts_with('#') && word.trim().len() > 1 && !h && !mono;
                 let font = if mono {
                     FontId::monospace(o.code)
-                } else if strong || h || big {
+                } else if strong || h || big || cell == Some(true) {
                     bold(sz)
                 } else {
                     FontId::proportional(sz)
                 };
                 let bg = if let Some(index) = mark {
                     mix(p.bg, rgb(HUES[index]), 42)
-                } else if mono {
-                    mix(p.bg, p.fg, 10)
                 } else {
                     clear
                 };
@@ -322,6 +376,42 @@ pub fn job(s: &str, p: Palette, w: f32, o: Options) -> LayoutJob {
         }
     }
     j
+}
+pub fn code_badges(
+    galley: &Galley,
+    row: &egui::epaint::text::Row,
+    origin: Vec2,
+    p: Palette,
+    bg: &mut Vec<Shape>,
+) {
+    let mono = |g: &egui::epaint::text::Glyph| {
+        galley.job.sections[g.section_index as usize]
+            .format
+            .font_id
+            .family
+            == FontFamily::Monospace
+    };
+    let mut i = 0;
+    while i < row.glyphs.len() {
+        if !mono(&row.glyphs[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < row.glyphs.len() && mono(&row.glyphs[i]) {
+            i += 1
+        }
+        let a = &row.glyphs[start];
+        let b = &row.glyphs[i - 1];
+        let top = (a.pos.y - a.font_ascent - 1.).max(row.rect.top() + 1.);
+        let bottom = (top + a.font_height + 2.).min(row.rect.bottom() - 1.);
+        bg.push(Shape::rect_filled(
+            Rect::from_min_max(pos2(a.pos.x - 3., top), pos2(b.max_x() + 3., bottom))
+                .translate(origin),
+            4,
+            mix(p.bg, p.fg, 14),
+        ));
+    }
 }
 pub fn edit(
     u: &mut Ui,
@@ -407,7 +497,10 @@ pub fn edit(
             }
         }
     }
-    let mut lay = |u: &Ui, t: &str, w: f32| u.fonts(|f| f.layout_job(job(t, p, w, o)));
+    tools.media.prepare(u.ctx(), id, n);
+    let mut lay = |u: &Ui, t: &str, w: f32| {
+        u.fonts(|f| f.layout_job(layout(t, p, w, o, None, Some((f, &tools.media)))))
+    };
     let out = TextEdit::multiline(&mut n.text)
         .id(id)
         .frame(false)
@@ -455,6 +548,13 @@ pub fn edit(
         Default::default()
     };
     let mut bg = vec![];
+    let mut table_id = 0;
+    let mut replacement = None;
+    let mut quote = false;
+    if !o.hide || u.memory(|m| m.has_focus(id)) {
+        tools.range_selection = None;
+        tools.cell = None
+    }
     let offset = out.galley_pos.to_vec2();
     let mut code = false;
     let mut start = 0.;
@@ -466,7 +566,7 @@ pub fn edit(
     let mut copy = vec![];
     let mut source = String::new();
     let left = out.galley_pos.x;
-    let right = out.response.rect.right() - 3.;
+    let right = out.response.rect.right() - 4.;
     let block = |a, b| {
         Shape::rect_filled(
             Rect::from_min_max(pos2(left, a + 2.), pos2(right, b - 2.)),
@@ -477,57 +577,52 @@ pub fn edit(
     for row in &out.galley.rows {
         let line: String = row.glyphs.iter().map(|g| g.chr).collect();
         let r = row.rect.translate(offset);
-        if let Some((cells, align, idx)) = tables.get(&off) {
-            if !cells.is_empty() && r.intersects(painter.clip_rect()) {
-                let w = (right - left) / cells.len() as f32;
-                for (j, cell) in cells.iter().enumerate() {
-                    let rect = Rect::from_min_size(
-                        pos2(left + w * j as f32, r.top()),
-                        vec2(w, r.height()),
-                    );
-                    painter.rect(
-                        rect,
-                        0,
-                        if *idx == 0 {
-                            mix(p.bg, p.fg, 8)
-                        } else {
-                            mix(p.bg, p.fg, 2)
-                        },
-                        Stroke::new(0.75, p.line),
-                        StrokeKind::Inside,
-                    );
-                    if w > 16. {
-                        let (x, anchor) = match align[j] {
-                            1 => (rect.center().x, Align2::CENTER_CENTER),
-                            2 => (rect.right() - 8., Align2::RIGHT_CENTER),
-                            _ => (rect.left() + 8., Align2::LEFT_CENTER),
-                        };
-                        painter
-                            .with_clip_rect(rect.intersect(painter.clip_rect()))
-                            .text(
-                                pos2(x, rect.center().y),
-                                anchor,
-                                cell,
-                                if *idx == 0 {
-                                    bold(o.size)
-                                } else {
-                                    FontId::proportional(o.size)
-                                },
-                                p.fg,
-                            );
-                    }
-                    if u.interact(rect, id.with((off, j)), Sense::click())
-                        .on_hover_text("Редактировать таблицу")
-                        .clicked()
-                    {
-                        let at = n.text[..off].chars().count();
-                        tools.begin(41, id, &n.text, at..at);
-                    }
+        if first {
+            quote = line.starts_with("> ") || line.trim_end() == ">";
+        }
+        if let Some((_, _, idx)) = tables.get(&off) {
+            if *idx == 0 {
+                if let Some(change) = grid::inline(
+                    u,
+                    &n.text,
+                    off,
+                    id,
+                    table_id,
+                    pos2(left, r.top()),
+                    right - left,
+                    p,
+                    o,
+                    tools,
+                ) {
+                    replacement = Some(change)
                 }
+                table_id += 1;
             }
             off += line.len() + usize::from(row.ends_with_newline);
             first = row.ends_with_newline;
             continue;
+        }
+        tools.find.paint(u, row, offset, off);
+        if o.hide && !code {
+            if let Some((texture, size)) = tools.media.picture(&line, right - left) {
+                let rect = Rect::from_center_size(pos2((left + right) * 0.5, r.center().y), size);
+                painter.image(
+                    texture,
+                    rect,
+                    Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)),
+                    Color32::WHITE,
+                );
+                u.interact(rect, id.with(("photo", off)), Sense::click())
+                    .context_menu(|u| {
+                        if u.button("Удалить изображение").clicked() {
+                            replacement = Some((
+                                off..off + line.len() + usize::from(row.ends_with_newline),
+                                String::new(),
+                            ));
+                            u.close_menu()
+                        }
+                    });
+            }
         }
         bottom = r.bottom();
         if first {
@@ -547,6 +642,7 @@ pub fn edit(
                 source.push('\n')
             }
         } else if !fence && o.hide {
+            code_badges(&out.galley, row, offset, p, &mut bg);
             if first && (line.starts_with("- [ ] ") || line.starts_with("- [x] ")) {
                 let checked = line.starts_with("- [x]");
                 let rect = Rect::from_center_size(pos2(left + 9., r.center().y), vec2(20., 20.));
@@ -573,10 +669,10 @@ pub fn edit(
                     Stroke::new(1., p.line),
                 ))
             }
-            if line.starts_with("> ") {
+            if quote {
                 bg.push(Shape::rect_filled(
-                    Rect::from_min_size(pos2(left, r.top()), vec2(4., r.height())),
-                    2,
+                    Rect::from_min_size(pos2(left - 12., r.top() - 0.5), vec2(4., r.height() + 1.)),
+                    0,
                     rgb(0xfab94b),
                 ))
             }
@@ -635,6 +731,11 @@ pub fn edit(
                     .copy_text(src.strip_suffix('\n').unwrap_or(&src).to_string())
             }
         }
+    }
+    if let Some((span, value)) = replacement {
+        n.text.replace_range(span, &value);
+        u.ctx().request_repaint();
+        return true;
     }
     if let Some((pos, checked)) = toggle {
         if matches!(n.text.get(pos..pos + 1), Some("x" | " ")) {
