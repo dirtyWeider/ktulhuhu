@@ -10,12 +10,28 @@ fn count_label(n: usize) -> String {
     format!("{n} {noun}")
 }
 
+// Keep a fine, antialiased line at fractional DPI and limit weight on UHD.
+fn stroke_width(ppp: f32) -> f32 {
+    (0.85 * ppp).clamp(0.95, 1.6) / ppp
+}
+
+fn map_axis(stops: &[(f32, f32); 4], position: f32) -> f32 {
+    let i = if position < stops[1].1 {
+        0
+    } else if position < stops[2].1 {
+        1
+    } else {
+        2
+    };
+    let (a, t) = stops[i];
+    let (b, u) = stops[i + 1];
+    egui::lerp(a..=b, (position - t) / (u - t))
+}
+
 #[derive(Default)]
 pub struct Overview {
     pub count: usize,
     pub deselected: bool,
-    mask: Option<image::GrayImage>,
-    art: Option<TextureHandle>,
 }
 impl Overview {
     pub fn show(&mut self, u: &Ui, p: Palette) {
@@ -23,37 +39,14 @@ impl Overview {
         if !area.is_positive() {
             return;
         }
-        let mask = self.mask.get_or_insert_with(|| {
-            image::load_from_memory(include_bytes!("../assets/reading.png"))
-                .unwrap()
-                .into_luma8()
-        });
-        let aspect = mask.width() as f32 / mask.height() as f32;
+        let aspect = 1.5;
         // Keep the island proportional even on narrow panels and ultrawide displays.
         let scene_height = area.height().min(area.width() * 1.55);
         let width = (scene_height * aspect).max(area.width());
         let middle = scene_height * aspect * 0.42;
-        let scale = (u.ctx().pixels_per_point() * scene_height / mask.height() as f32).min(1.);
-        let size = [
-            (mask.width() as f32 * scale).round().max(1.) as usize,
-            (mask.height() as f32 * scale).round().max(1.) as usize,
-        ];
-        if self.art.as_ref().is_none_or(|t| t.size() != size) {
-            let reduced = image::imageops::thumbnail(mask, size[0] as u32, size[1] as u32);
-            let pixels = reduced
-                .into_raw()
-                .into_iter()
-                .map(|value| Color32::from_white_alpha(255 - value))
-                .collect();
-            self.art = Some(u.ctx().load_texture(
-                "reading",
-                ColorImage { size, pixels },
-                TextureOptions::LINEAR,
-            ));
-        }
         let painter = u.ctx().layer_painter(u.layer_id()).with_clip_rect(area);
-        let art = self.art.as_ref().unwrap();
-        let tone = mix(p.bg, mix(p.fg, p.ac, 76), 78);
+        let tone = mix(p.bg, mix(p.fg, p.ac, 76), 58);
+        let stroke = Stroke::new(stroke_width(u.ctx().pixels_per_point()), tone);
         let x = area.center().x;
         let edges = [
             (x - width / 2., 0.),
@@ -68,17 +61,20 @@ impl Overview {
             (y + scene_height * 0.22, 0.72),
             (area.bottom(), 1.),
         ];
-        for pair in edges.windows(2) {
-            let [(a, l), (b, r)] = [pair[0], pair[1]];
-            for band in bands.windows(2) {
-                let [(top, t), (bottom, v)] = [band[0], band[1]];
-                painter.image(
-                    art.id(),
-                    Rect::from_min_max(pos2(a, top), pos2(b, bottom)),
-                    Rect::from_min_max(pos2(l, t), pos2(r, v)),
-                    tone,
-                );
+        // Map centerlines into the responsive scene before stroking them. Only
+        // positions scale with the window, never the weight of the strokes.
+        let mut path = Vec::new();
+        for pair in include_bytes!("../assets/reading.lines").chunks_exact(4) {
+            if pair == [255; 4] {
+                if path.len() > 1 {
+                    painter.add(Shape::line(std::mem::take(&mut path), stroke));
+                } else {
+                    path.clear()
+                }
+                continue;
             }
+            let point = |i: usize| u16::from_le_bytes([pair[i], pair[i + 1]]) as f32 / 65534.;
+            path.push(pos2(map_axis(&edges, point(0)), map_axis(&bands, point(2))));
         }
         painter.text(
             pos2(x, egui::lerp(bands[2].0..=area.bottom(), 0.61)),
@@ -104,4 +100,23 @@ fn plural_forms() {
     ] {
         assert_eq!(count_label(n), format!("{n} {t}"));
     }
+}
+
+#[test]
+fn scene_strokes_do_not_grow_with_window() {
+    for scale in [1., 1.25, 1.5, 2., 2.5, 3.] {
+        assert!((0.94..=1.61).contains(&(stroke_width(scale) * scale)));
+    }
+    let bytes = include_bytes!("../assets/reading.lines");
+    assert_eq!(bytes.len() % 4, 0);
+    let mut points = 0;
+    for pair in bytes.chunks_exact(4) {
+        if pair == [255; 4] {
+            assert!(points >= 2);
+            points = 0;
+        } else {
+            points += 1
+        }
+    }
+    assert_eq!(points, 0);
 }

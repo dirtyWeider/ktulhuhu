@@ -1008,3 +1008,34 @@ fn wrapped_code_keeps_its_inset() {
         assert_eq!(g.job.text, sample);
     });
 }
+
+#[test]
+#[ignore = "Renders four UHD preview files for visual inspection"]
+fn overview_uhd() {
+    for scale in [1., 1.25, 1.5, 2.] {
+        let ctx = Context::default();
+        let mut a = App::init(&ctx, memory()).unwrap();
+        a.theme = 18;
+        a.filter = 4;
+        let mut output = FullOutput::default();
+        for _ in 0..2 {
+            let mut raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(3840., 2160.) / scale)),
+                ..Default::default()
+            };
+            raw.viewports
+                .get_mut(&ViewportId::ROOT)
+                .unwrap()
+                .native_pixels_per_point = Some(scale);
+            output.append(ctx.run(raw, |c| a.draw(c).unwrap()));
+        }
+        let mut pixels = vec![0; 3840 * 2160];
+        cpu::Painter::default().paint(&ctx, output, 3840, 2160, &mut pixels);
+        image::RgbImage::from_fn(3840, 2160, |x, y| {
+            let [_, r, g, b] = pixels[(x + y * 3840) as usize].to_be_bytes();
+            image::Rgb([r, g, b])
+        })
+        .save(std::env::temp_dir().join(format!("uhd-{}.png", scale * 100.)))
+        .unwrap();
+    }
+}
