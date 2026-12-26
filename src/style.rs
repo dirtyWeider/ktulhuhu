@@ -89,18 +89,26 @@ pub fn fonts(c: &Context) {
     let prop = FontFamily::Proportional;
     for (name, data) in [
         (
+            "code",
+            include_bytes!("../assets/JetBrainsMono-Book.ttf").as_slice(),
+        ),
+        (
             "ui",
-            include_bytes!("../assets/OpenSans-Regular.ttf").as_slice(),
+            include_bytes!("../assets/Manrope-Book.ttf").as_slice(),
         ),
         (
             "bold",
-            include_bytes!("../assets/OpenSans-Bold.ttf").as_slice(),
+            include_bytes!("../assets/Manrope-Bold.ttf").as_slice(),
         ),
     ] {
         f.font_data
             .insert(name.into(), FontData::from_static(data).into());
     }
     f.families.get_mut(&prop).unwrap().insert(0, "ui".into());
+    f.families
+        .get_mut(&FontFamily::Monospace)
+        .unwrap()
+        .insert(0, "code".into());
     ph::add_to_fonts(&mut f, ph::Variant::Regular);
     f.font_data.insert(
         "symbols".into(),

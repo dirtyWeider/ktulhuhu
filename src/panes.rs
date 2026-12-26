@@ -443,10 +443,10 @@ impl App {
             .frame(Frame::new().fill(p.bg).inner_margin(10))
             .show(c, |u| {
                 let Some(i) = self.current() else {
+                    self.overview.show(u, p);
                     if self.focus && icon(u, ic::ARROWS_IN, "Выйти из фокуса", p.ac) {
                         self.focus = false
                     }
-                    self.overview.show(u, p);
                     return;
                 };
                 let n = &mut self.notes[i];
@@ -463,17 +463,38 @@ impl App {
                     u.with_layout(Layout::right_to_left(Align::Center), |u| {
                         Frame::new()
                             .fill(mix(p.bg, p.fg, 10))
-                            .corner_radius(18)
-                            .inner_margin(Margin::symmetric(8, 3))
+                            .corner_radius(20)
+                            .inner_margin(Margin::symmetric(5, 4))
                             .show(u, |u| {
-                                u.spacing_mut().item_spacing.x = 5.;
-                                u.visuals_mut().widgets.inactive.weak_bg_fill =
-                                    Color32::TRANSPARENT;
-                                u.visuals_mut().widgets.hovered.weak_bg_fill = mix(p.bg, p.ac, 28);
-                                u.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
-                                u.menu_button(
-                                    RichText::new(ic::DOTS_THREE_VERTICAL).size(21.).color(p.ac),
+                                u.spacing_mut().item_spacing.x = 2.;
+                                u.spacing_mut().button_padding = Vec2::ZERO;
+                                let widgets = &mut u.visuals_mut().widgets;
+                                for (state, intensity) in [
+                                    (&mut widgets.inactive, 0),
+                                    (&mut widgets.hovered, 19),
+                                    (&mut widgets.active, 32),
+                                    (&mut widgets.open, 25),
+                                ] {
+                                    state.weak_bg_fill =
+                                        p.ac.gamma_multiply(intensity as f32 / 100.);
+                                    state.bg_stroke = Stroke::NONE;
+                                    state.expansion = 0.;
+                                }
+                                let button = |glyph: &'static str, color: Color32| {
+                                    let font = if glyph == "BIU" {
+                                        bold(13.)
+                                    } else {
+                                        FontId::proportional(19.)
+                                    };
+                                    Button::new(RichText::new(glyph).font(font).color(color))
+                                        .min_size(vec2(38., 30.))
+                                        .corner_radius(10)
+                                };
+                                egui::menu::menu_custom_button(
+                                    u,
+                                    button(ic::DOTS_THREE_VERTICAL, p.ac),
                                     |u| {
+                                        u.spacing_mut().button_padding = vec2(6., 4.);
                                         u.set_min_width(215.);
                                         for (i, t) in [
                                             "Теги, список и редактор",
@@ -513,15 +534,24 @@ impl App {
                                             }
                                         }
                                     },
-                                );
-                                if icon(u, ic::MAGNIFYING_GLASS, "Найти в заметке   Ctrl+F", p.ac)
+                                )
+                                .response
+                                .on_hover_cursor(CursorIcon::PointingHand)
+                                .on_hover_text("Ещё");
+                                let tool = |u: &mut Ui, glyph, label: &str, color| {
+                                    u.add(button(glyph, color))
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .on_hover_text(label)
+                                        .clicked()
+                                };
+                                if tool(u, ic::MAGNIFYING_GLASS, "Найти в заметке   Ctrl+F", p.ac)
                                 {
                                     self.tools.find.open(id);
                                 }
-                                if icon(u, ic::INFO, "Статистика", p.ac) {
-                                    self.info = !self.info
+                                if tool(u, ic::INFO, "Статистика", p.ac) {
+                                    self.info = !self.info;
                                 }
-                                if icon(
+                                if tool(
                                     u,
                                     ic::CODE,
                                     "Markdown",
@@ -530,13 +560,7 @@ impl App {
                                     self.options.hide = !self.options.hide;
                                     result = self.options.save(&self.db)
                                 }
-                                if u.add(
-                                    Button::new(RichText::new("B I U").font(bold(13.)).color(p.ac))
-                                        .frame(true)
-                                        .min_size(vec2(42., 28.)),
-                                )
-                                .on_hover_text("Панель форматирования")
-                                .clicked()
+                                if tool(u, "BIU", "Панель форматирования", p.ac)
                                 {
                                     self.options.tools = !self.options.tools;
                                     result = self.options.save(&self.db)

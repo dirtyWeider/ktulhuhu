@@ -1,7 +1,6 @@
 use super::*;
 pub fn line(job: &mut text::LayoutJob, l: &str, p: Palette, o: Options) {
     let mut text = l;
-    let mut first = true;
     let dark = p.bg.r() < 120;
     let accent = if dark { rgb(0xd3a4fd) } else { rgb(0x7837ab) };
     let literal = if dark { rgb(0x98d6a5) } else { rgb(0x197045) };
@@ -73,7 +72,7 @@ pub fn line(job: &mut text::LayoutJob, l: &str, p: Palette, o: Options) {
         };
         job.append(
             &text[..len],
-            if first && o.hide { 13. } else { 0. },
+            0.,
             TextFormat {
                 font_id: FontId::monospace(o.code),
                 line_height: Some((o.size * o.spacing).max(o.code + 3.)),
@@ -82,6 +81,5 @@ pub fn line(job: &mut text::LayoutJob, l: &str, p: Palette, o: Options) {
             },
         );
         text = &text[len..];
-        first = false
     }
 }

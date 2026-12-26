@@ -201,7 +201,7 @@ fn main() {
             a.theme = 15;
             a.overview.deselected = false;
             a.id = a.notes[0].id;
-            a.notes[0].text="Сборка проекта\n\n**Запустить тесты**\n```sh\ncargo test --locked\n```\n\n**Собрать приложение**\n```sh\ncargo build --release\n```\n".into();
+            a.notes[0].text="Сборка проекта\n\n**Запустить тесты**\n```sh\ncargo test --locked --workspace --all-targets --no-fail-fast -- --test-threads=1 --nocapture\n```\n\n**Собрать приложение**\n```sh\ncargo build --release\n```\n".into();
             let button = Id::new(("document", a.id, a.epoch)).with(("copy", 0usize));
             a.tools.feedback.from_block(button);
             a.tools.feedback.dispatch(
@@ -214,6 +214,11 @@ fn main() {
             output.append(c.run(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 780.))),
+                    events: if i == 14 {
+                        vec![Event::PointerMoved(pos2(1040., 60.))]
+                    } else {
+                        vec![]
+                    },
                     ..Default::default()
                 },
                 |ctx| a.draw(ctx).unwrap(),
@@ -881,7 +886,8 @@ fn copy_code_reports_write_result() {
     let c = Context::default();
     let mut a = App::init(&c, memory()).unwrap();
     a.create().unwrap();
-    a.notes[0].text = "Тест\n```sh\necho проверка\n```\n".into();
+    let command = format!("echo {}\n    echo проверка", "строка ".repeat(45));
+    a.notes[0].text = format!("Тест\n```sh\n{command}\n```\n");
     let button = Id::new(("document", a.id, a.epoch)).with(("copy", 0usize));
     let frame = |a: &mut App, events: Vec<Event>| {
         c.run(
@@ -910,7 +916,7 @@ fn copy_code_reports_write_result() {
             .tools
             .feedback
             .dispatch(&mut output.platform_output.commands, |text| {
-                assert_eq!(text, "echo проверка");
+                assert_eq!(text, command);
                 writes += 1;
                 ok
             }));
@@ -948,4 +954,57 @@ fn overview_follows_visible_list() {
     a.create().unwrap();
     frame(&mut a);
     assert!(a.current().is_some());
+}
+
+#[test]
+fn editor_toolbar_hover_geometry() {
+    let c = Context::default();
+    let mut a = App::init(&c, memory()).unwrap();
+    a.create().unwrap();
+    let mut frame = |x| {
+        c.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 780.))),
+                events: vec![Event::PointerMoved(pos2(x, 60.))],
+                ..Default::default()
+            },
+            |ctx| a.draw(ctx).unwrap(),
+        )
+    };
+    frame(0.);
+    frame(0.);
+    for x in [1040., 1080., 1120., 1160., 1200.] {
+        let out = frame(x);
+        let highlight = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Rect(r)
+                    if r.rect.contains(pos2(x, 60.)) && r.rect.width() < 50. && r.fill.a() > 0 =>
+                {
+                    Some(r)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("missing highlight at {x}"));
+        assert_eq!(highlight.rect.size(), vec2(38., 30.));
+        assert_eq!(highlight.corner_radius, CornerRadius::same(10));
+    }
+}
+
+#[test]
+fn wrapped_code_keeps_its_inset() {
+    let ctx = Context::default();
+    fonts(&ctx);
+    let options = Options::get(&memory());
+    let _ = ctx.run(RawInput::default(), |c| {
+        let p = palette(c, 9);
+        let sample = format!("```sh\n{}\n```", "printf пример ".repeat(9));
+        let g = c.fonts(|f| f.layout_job(markdown::job(&sample, p, 154., options)));
+        assert!(g.rows.len() > 4);
+        for row in &g.rows[1..g.rows.len() - 1] {
+            assert!(row.rect.left().abs() < 0.1);
+        }
+        assert_eq!(g.job.text, sample);
+    });
 }

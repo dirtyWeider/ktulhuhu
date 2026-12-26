@@ -162,11 +162,11 @@ fn layout(
                 continue;
             }
             if fence && o.hide && (!code || l.ends_with('\n')) {
-                add(l, 0., FontId::monospace(1.), clear, 16., clear, false)
+                add(l, 0., FontId::monospace(1.), clear, 25., clear, false)
             } else {
                 add(
                     l,
-                    if o.hide { 13. } else { 0. },
+                    0.,
                     FontId::monospace(o.code),
                     if fence { p.dim } else { p.fg },
                     height.max(o.code + 3.),
@@ -505,6 +505,8 @@ pub fn edit(
         .id(id)
         .frame(false)
         .desired_width(f32::INFINITY)
+        // Keep padding outside text layout so soft wraps share the same gutter.
+        .margin(Margin::symmetric(16, 2))
         .desired_rows(18)
         .font(FontId::proportional(o.size))
         .hint_text("Заголовок")
@@ -566,10 +568,10 @@ pub fn edit(
     let mut copy = vec![];
     let mut source = String::new();
     let left = out.galley_pos.x;
-    let right = out.response.rect.right() - 4.;
+    let right = out.response.rect.right() - 16.;
     let block = |a, b| {
         Shape::rect_filled(
-            Rect::from_min_max(pos2(left, a + 2.), pos2(right, b - 2.)),
+            Rect::from_min_max(pos2(left - 14., a + 2.), pos2(right + 14., b - 2.)),
             5,
             mix(p.bg, p.fg, 6),
         )
@@ -714,7 +716,7 @@ pub fn edit(
     }
     painter.set(back, Shape::Vec(bg));
     for (i, (y, src)) in copy.into_iter().enumerate() {
-        let r = Rect::from_min_size(pos2(right - 30., y + 2.), vec2(28., 19.));
+        let r = Rect::from_min_size(pos2(right - 17., y + 4.), vec2(28., 19.));
         if painter.clip_rect().intersects(r) {
             let button = id.with(("copy", i));
             let status = tools.feedback.status(button);
