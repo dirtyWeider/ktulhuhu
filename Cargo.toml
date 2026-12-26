@@ -1,10 +1,11 @@
 [package]
 name = "ktilhuhu"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 rust-version = "1.89"
 
 [dependencies]
+arboard={version="3.7",default-features=false}
 egui="0.31.1"
 egui-winit={version="0.31.1",default-features=false,features=["x11","clipboard","links"]}
 winit={version="0.30.13",default-features=false,features=["x11","rwh_06"]}

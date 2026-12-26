@@ -716,17 +716,48 @@ pub fn edit(
     for (i, (y, src)) in copy.into_iter().enumerate() {
         let r = Rect::from_min_size(pos2(right - 30., y + 2.), vec2(28., 19.));
         if painter.clip_rect().intersects(r) {
+            let button = id.with(("copy", i));
+            let status = tools.feedback.status(button);
             let res = u
-                .interact(r, id.with(("copy", i)), Sense::click())
-                .on_hover_text("Скопировать код");
+                .interact(r, button, Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text(match status {
+                    Some(true) => "Скопировано",
+                    Some(false) => "Повторить копирование",
+                    None => "Скопировать код",
+                });
+            if res.hovered() || status.is_some() {
+                painter.rect_filled(
+                    r,
+                    5,
+                    mix(
+                        p.bg,
+                        p.ac,
+                        if res.is_pointer_button_down_on() {
+                            35
+                        } else {
+                            18
+                        },
+                    ),
+                );
+            }
             painter.text(
                 r.center(),
                 Align2::CENTER_CENTER,
-                ic::COPY,
-                FontId::proportional(14.),
-                if res.hovered() { p.ac } else { p.dim },
+                match status {
+                    Some(true) => ic::CHECK,
+                    Some(false) => ic::WARNING,
+                    None => ic::COPY,
+                },
+                FontId::proportional(16.),
+                if res.hovered() || status.is_some() {
+                    p.ac
+                } else {
+                    p.dim
+                },
             );
             if res.clicked() {
+                tools.feedback.from_block(button);
                 u.ctx()
                     .copy_text(src.strip_suffix('\n').unwrap_or(&src).to_string())
             }

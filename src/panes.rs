@@ -362,20 +362,21 @@ impl App {
                     })
                     .collect();
                 visible.sort_by_key(|n| std::cmp::Reverse((n.pin, n.stamp)));
-                if !visible.iter().any(|n| n.id == self.id) {
+                self.overview.count = visible.len();
+                if !self.overview.deselected && !visible.iter().any(|n| n.id == self.id) {
                     self.id = visible.first().map_or(-1, |n| n.id);
                     self.info = false
                 }
-                if visible.is_empty() {
-                    label(u, "Здесь пока пусто", 14., p.dim)
-                }
+
                 ScrollArea::vertical().id_salt("results").show(u, |u| {
                     for n in visible {
                         let on = self.id == n.id;
                         let width = u.available_width();
                         let (r, res) = u.allocate_exact_size(vec2(width, 94.), Sense::click());
                         if res.clicked() {
-                            self.id = n.id;
+                            self.overview.deselected = on && u.input(|i| i.modifiers.ctrl);
+                            self.id = if self.overview.deselected { -1 } else { n.id };
+                            self.info = false;
                             self.typing = false
                         }
                         if on || res.hovered() {
@@ -445,18 +446,7 @@ impl App {
                     if self.focus && icon(u, ic::ARROWS_IN, "Выйти из фокуса", p.ac) {
                         self.focus = false
                     }
-                    u.add_space(u.available_height() * 0.32);
-                    u.vertical_centered(|u| {
-                        u.add(
-                            eg::Image::new(&self.logo)
-                                .fit_to_exact_size(vec2(58., 58.))
-                                .corner_radius(16),
-                        );
-                        u.add_space(16.);
-                        if primary(u, p, "Создать заметку   Ctrl+N") {
-                            result = self.create()
-                        }
-                    });
+                    self.overview.show(u, p);
                     return;
                 };
                 let n = &mut self.notes[i];

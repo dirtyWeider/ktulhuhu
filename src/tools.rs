@@ -3,6 +3,7 @@ use grid::GridEdit;
 use markdown::{byte, selection, Span};
 #[derive(Default)]
 pub struct Tools {
+    pub feedback: feedback::Feedback,
     owner: Option<Id>,
     pending: Option<usize>,
     kind: usize,

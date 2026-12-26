@@ -106,6 +106,9 @@ cargo build --release
         Page::Desk,
         Page::Password(false, false),
         Page::Desk,
+        Page::Desk,
+        Page::Desk,
+        Page::Desk,
     ]
     .into_iter()
     .enumerate()
@@ -183,6 +186,28 @@ fn main() {
                 &a.notes[0].text,
                 2..19,
             )
+        }
+        if i == 12 {
+            a.tools = Default::default();
+            a.theme = 15;
+            a.filter = 3;
+        }
+        if i == 13 {
+            a.theme = 2;
+            a.filter = 0;
+            a.overview.deselected = true;
+        }
+        if i == 14 {
+            a.theme = 15;
+            a.overview.deselected = false;
+            a.id = a.notes[0].id;
+            a.notes[0].text="Сборка проекта\n\n**Запустить тесты**\n```sh\ncargo test --locked\n```\n\n**Собрать приложение**\n```sh\ncargo build --release\n```\n".into();
+            let button = Id::new(("document", a.id, a.epoch)).with(("copy", 0usize));
+            a.tools.feedback.from_block(button);
+            a.tools.feedback.dispatch(
+                &mut vec![OutputCommand::CopyText("cargo test --locked".into())],
+                |_| true,
+            );
         }
         let mut output = FullOutput::default();
         for _ in 0..3 {
@@ -849,4 +874,78 @@ fn drop_reopen_and_rekey() -> Res<()> {
     std::fs::remove_file(path).unwrap();
     assert!(media::unpack(b"\xffKTI1\x01".to_vec()).is_err());
     Ok(())
+}
+
+#[test]
+fn copy_code_reports_write_result() {
+    let c = Context::default();
+    let mut a = App::init(&c, memory()).unwrap();
+    a.create().unwrap();
+    a.notes[0].text = "Тест\n```sh\necho проверка\n```\n".into();
+    let button = Id::new(("document", a.id, a.epoch)).with(("copy", 0usize));
+    let frame = |a: &mut App, events: Vec<Event>| {
+        c.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 780.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| a.draw(ctx).unwrap(),
+        )
+    };
+    frame(&mut a, vec![]);
+    frame(&mut a, vec![]);
+    let pos = c.read_response(button).unwrap().rect.center();
+    let click = |pressed| Event::PointerButton {
+        pos,
+        pressed,
+        button: PointerButton::Primary,
+        modifiers: Modifiers::NONE,
+    };
+    for ok in [true, false] {
+        frame(&mut a, vec![Event::PointerMoved(pos), click(true)]);
+        let mut output = frame(&mut a, vec![click(false)]);
+        let mut writes = 0;
+        assert!(a
+            .tools
+            .feedback
+            .dispatch(&mut output.platform_output.commands, |text| {
+                assert_eq!(text, "echo проверка");
+                writes += 1;
+                ok
+            }));
+        assert_eq!(writes, 1);
+        assert!(output.platform_output.commands.is_empty());
+        assert_eq!(a.tools.feedback.status(button), Some(ok));
+        assert_eq!(a.tools.feedback.status(button.with("other")), None);
+    }
+}
+
+#[test]
+fn overview_follows_visible_list() {
+    let c = Context::default();
+    let mut a = App::init(&c, memory()).unwrap();
+    for t in ["Яблоко\n#еда", "Хлеб\n#еда", "Дорога\n#планы"] {
+        a.create().unwrap();
+        a.notes[0].text = t.into();
+    }
+    let frame = |a: &mut App| {
+        let _ = c.run(RawInput::default(), |ctx| a.draw(ctx).unwrap());
+    };
+    a.filter = 3;
+    frame(&mut a);
+    assert_eq!(a.overview.count, 0);
+    assert!(a.current().is_none());
+    a.overview.deselected = true;
+    a.filter = 0;
+    a.tag = "еда".into();
+    frame(&mut a);
+    assert_eq!(a.overview.count, 2);
+    a.query = "хлеб".into();
+    frame(&mut a);
+    assert_eq!(a.overview.count, 1);
+    assert!(a.current().is_none());
+    a.create().unwrap();
+    frame(&mut a);
+    assert!(a.current().is_some());
 }

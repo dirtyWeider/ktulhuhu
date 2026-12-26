@@ -19,6 +19,7 @@ struct Desktop {
     input: egui_winit::State,
     painter: Painter,
     app: App,
+    clipboard: Option<arboard::Clipboard>,
     next: Option<Instant>,
     closing: bool,
     edge: Option<winit::window::ResizeDirection>,
@@ -57,6 +58,7 @@ impl Desktop {
             input,
             painter: Painter::default(),
             app,
+            clipboard: None,
             next: None,
             closing: false,
             edge: None,
@@ -108,6 +110,21 @@ impl Desktop {
             let im = super::prefs::logo_bytes(self.app.options.icon);
             self.window
                 .set_window_icon(Some(Icon::from_rgba(im.into_raw(), 256, 256)?));
+        }
+        if self
+            .app
+            .tools
+            .feedback
+            .dispatch(&mut output.platform_output.commands, |text| {
+                if self.clipboard.is_none() {
+                    self.clipboard = arboard::Clipboard::new().ok();
+                }
+                self.clipboard
+                    .as_mut()
+                    .is_some_and(|clipboard| clipboard.set_text(text).is_ok())
+            })
+        {
+            self.window.request_redraw();
         }
         self.input
             .handle_platform_output(&self.window, std::mem::take(&mut output.platform_output));

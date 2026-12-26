@@ -2,10 +2,12 @@
 mod access;
 mod chrome;
 mod db;
+mod feedback;
 mod find;
 mod grid;
 mod markdown;
 mod media;
+mod overview;
 mod panes;
 mod prefs;
 mod tagui;
@@ -30,6 +32,7 @@ enum Page {
 }
 struct App {
     tools: tools::Tools,
+    overview: overview::Overview,
     combo: usize,
     recording: bool,
     tag_ui: tagui::Tags,
@@ -125,6 +128,7 @@ impl App {
         };
         let mut a = Self {
             tools: Default::default(),
+            overview: Default::default(),
             combo: db
                 .0
                 .query_row("SELECT theme FROM prefs WHERE id=11", [], |r| {
@@ -181,6 +185,7 @@ impl App {
         let meta = self.db.metadata(z, self.keys[z as usize].as_ref())?;
         self.tag_ui = tagui::Tags::parse(&meta);
         self.tools = Default::default();
+        self.overview = Default::default();
         self.notes = v;
         self.zone = z;
         self.info = false;
@@ -222,6 +227,7 @@ impl App {
             n.text = format!("\n\n#{}", path)
         }
         self.db.save(&n, self.keys[self.zone as usize].as_ref())?;
+        self.overview.deselected = false;
         self.id = n.id;
         self.notes.insert(0, n);
         self.filter = 0;
@@ -246,6 +252,7 @@ impl App {
         self.recording = false;
         self.closed.clear();
         self.unlocking = false;
+        self.overview = Default::default();
         self.notes.clear();
         self.query.zeroize();
         self.tag.zeroize();
@@ -462,6 +469,7 @@ impl App {
                 markdown::cursor(c, id, caret..caret);
             }
         }
+        self.tools.feedback.show(c, p);
         self.editor(c, p)?;
         if self.dirty {
             self.save()?;
