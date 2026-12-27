@@ -125,6 +125,7 @@ cargo build --release
         Page::Desk,
         Page::Desk,
         Page::Desk,
+        Page::Desk,
     ]
     .into_iter()
     .enumerate()
@@ -252,7 +253,7 @@ fn main() {
             );
         }
         let mut output = FullOutput::default();
-        for pass in 0..if i == 20 {
+        for pass in 0..if i >= 20 {
             14
         } else if i == 19 {
             12
@@ -262,7 +263,20 @@ fn main() {
             output.append(c.run(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 780.))),
-                    events: if i == 20 && pass == 1 {
+                    events: if i == 21 && (1..=2).contains(&pass) {
+                        let pos = pos2(361., 217.);
+                        vec![
+                            Event::PointerMoved(pos),
+                            Event::PointerButton {
+                                pos,
+                                button: PointerButton::Secondary,
+                                pressed: pass == 1,
+                                modifiers: Modifiers::NONE,
+                            },
+                        ]
+                    } else if i == 21 && pass == 7 {
+                        vec![Event::PointerMoved(pos2(431., 340.))]
+                    } else if i == 20 && pass == 1 {
                         vec![Event::PointerMoved(pos2(746., 229.))]
                     } else if i == 18 && pass == 0 {
                         vec![Event::PointerGone]
@@ -1414,4 +1428,85 @@ fn task_keyboard_indent_enter() {
     markdown::wrap(&mut s, 3..3, 1);
     assert_eq!(s, "  - [ ] пункт");
     assert!(!lists::pending("```\n- [ ] код\n```"));
+}
+
+#[test]
+fn card_context_menu_targets_clicked_note() -> Res<()> {
+    let c = Context::default();
+    let mut a = App::init(&c, memory())?;
+    for (name, stamp) in [("Черновик", 1), ("Открытая запись", 2)] {
+        a.create()?;
+        a.notes[0].text = name.into();
+        a.notes[0].stamp = stamp;
+        a.dirty = true;
+        a.save()?;
+    }
+    let open = a.id;
+    let other = a.notes[1].id;
+    let frame = |a: &mut App, events| {
+        c.run(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 780.))),
+                events,
+                ..Default::default()
+            },
+            |ctx| a.draw(ctx).unwrap(),
+        )
+    };
+    let center = |out: &FullOutput, label: &str| {
+        out.shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() / 2.),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("Missing {label}"))
+    };
+    let click = |a: &mut App, pos, button| {
+        frame(a, vec![Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(
+                a,
+                vec![Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }],
+            );
+        }
+    };
+    let choose = |a: &mut App, command: &str| {
+        frame(a, vec![]);
+        let card = center(&frame(a, vec![]), "Черновик");
+        click(a, card, PointerButton::Secondary);
+        frame(a, vec![]);
+        let item = center(&frame(a, vec![]), command);
+        click(a, item, PointerButton::Primary);
+    };
+    choose(&mut a, "Закрепить");
+    assert!(a.notes[1].pin && !a.notes[0].pin);
+    choose(&mut a, "В корзину");
+    assert_eq!(a.id, open);
+    assert_eq!(a.notes[0].state, 0);
+    assert_eq!(a.notes[1].state, 2);
+    a.load(false)?;
+    a.filter = 4;
+    choose(&mut a, "Восстановить");
+    assert!(a.notes.iter().all(|n| n.state == 0));
+    a.filter = 0;
+    choose(&mut a, "В корзину");
+    a.filter = 4;
+    choose(&mut a, "Удалить навсегда");
+    assert!(a.page == Page::Delete(other));
+    let out = frame(&mut a, vec![]);
+    click(&mut a, center(&out, "Отмена"), PointerButton::Primary);
+    assert_eq!(a.notes.len(), 2);
+    choose(&mut a, "Удалить навсегда");
+    let out = frame(&mut a, vec![]);
+    click(&mut a, center(&out, "Удалить"), PointerButton::Primary);
+    a.load(false)?;
+    assert_eq!(a.notes.len(), 1);
+    assert_eq!(a.notes[0].id, open);
+    Ok(())
 }

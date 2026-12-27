@@ -1,4 +1,168 @@
 use super::*;
+#[derive(Clone, Copy, PartialEq)]
+enum NoteAction {
+    AllPanes,
+    List,
+    Focus,
+    Copy,
+    Pin,
+    Archive,
+    Reveal,
+    Trash,
+    Settings,
+}
+
+// Share labels, icons and hit targets between the card menu and the editor.
+// Layout and vault actions only apply to the currently open document.
+fn note_menu(u: &mut Ui, p: Palette, n: &Note, mode: Option<NoteAction>) -> Option<NoteAction> {
+    use NoteAction::*;
+    let bg = mix(p.bg, p.fg, 7);
+    u.spacing_mut().item_spacing.y = 2.;
+    let items = [
+        (AllPanes, ic::COLUMNS, "Теги, список и редактор"),
+        (List, ic::SIDEBAR, "Список и редактор"),
+        (Focus, ic::ARROWS_OUT, "Только редактор"),
+        (Copy, ic::COPY, "Копировать Markdown"),
+        if n.pin {
+            (Pin, ic::PUSH_PIN_SLASH, "Открепить")
+        } else {
+            (Pin, ic::PUSH_PIN, "Закрепить")
+        },
+        if n.state == 0 {
+            (Archive, ic::ARCHIVE, "В архив")
+        } else {
+            (Archive, ic::ARROW_U_UP_LEFT, "Восстановить")
+        },
+        (Reveal, ic::LOCK_OPEN, "Вернуть из сейфа"),
+        (
+            Trash,
+            ic::TRASH,
+            if n.state == 2 {
+                "Удалить навсегда"
+            } else {
+                "В корзину"
+            },
+        ),
+        (Settings, ic::GEAR, "Настройки"),
+    ];
+    let mut chosen = None;
+    for (action, glyph, title) in items {
+        if mode.is_none() && !matches!(action, Copy | Pin | Archive | Trash) {
+            continue;
+        }
+        if (action == Reveal && !n.secret) || (action == Pin && n.state == 2) {
+            continue;
+        }
+        let separate = if mode.is_some() {
+            matches!(action, Copy | Settings)
+        } else {
+            action == Trash
+        };
+        if separate {
+            u.separator();
+        }
+        let selected = mode == Some(action);
+        let (r, hit) = u.allocate_exact_size(vec2(u.available_width(), 31.), Sense::click());
+        let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
+        let ink = if action == Trash {
+            if p.bg.g() > 150 {
+                rgb(0xb02a40)
+            } else {
+                rgb(0xff8385)
+            }
+        } else {
+            p.ac
+        };
+        let hovered = hit.hovered() || hit.has_focus();
+        if hovered || selected {
+            u.painter()
+                .rect_filled(r, 9, mix(bg, ink, if hovered { 18 } else { 10 }));
+        }
+        let left = r.left_center();
+        u.painter().text(
+            left + vec2(18., 0.),
+            Align2::CENTER_CENTER,
+            glyph,
+            FontId::proportional(17.),
+            ink,
+        );
+        u.painter().text(
+            left + vec2(36., 0.),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(14.),
+            if action == Trash || selected {
+                ink
+            } else {
+                p.fg
+            },
+        );
+        if selected || action == Focus {
+            let (suffix, color, size) = if selected {
+                (ic::CHECK, p.ac, 16.)
+            } else {
+                ("F11", p.dim, 12.)
+            };
+            u.painter().text(
+                r.right_center() - vec2(12., 0.),
+                Align2::RIGHT_CENTER,
+                suffix,
+                FontId::proportional(size),
+                color,
+            );
+        }
+        if hit.clicked() {
+            chosen = Some(action);
+        }
+    }
+    chosen
+}
+
+impl App {
+    fn note_action(&mut self, c: &Context, id: i64, action: NoteAction) -> Res<()> {
+        use NoteAction::*;
+        let n = self
+            .notes
+            .iter_mut()
+            .find(|n| n.id == id)
+            .ok_or("Нет заметки")?;
+        match action {
+            AllPanes | List | Focus => {
+                self.focus = action == Focus;
+                if !self.focus {
+                    self.compact = action == List;
+                }
+            }
+            Copy => c.copy_text(n.text.clone()),
+            Reveal if self.zone && id == self.id => self.page = Page::Reveal,
+            Reveal => return Err("Нет доступа".into()),
+            Settings => self.page = Page::Themes,
+            Trash if n.state == 2 => self.page = Page::Delete(id),
+            Pin | Archive | Trash => {
+                let old = (n.pin, n.state);
+                match action {
+                    Pin => n.pin = !n.pin,
+                    Archive => n.state = if n.state == 0 { 1 } else { 0 },
+                    Trash => n.state = 2,
+                    _ => unreachable!(),
+                }
+                if let Err(e) = self.db.save(n, self.keys[self.zone as usize].as_ref()) {
+                    (n.pin, n.state) = old;
+                    return Err(e);
+                }
+                if self.id == id {
+                    self.dirty = false;
+                    if action != Pin {
+                        self.focus = false;
+                    }
+                }
+            }
+        }
+        c.request_repaint();
+        Ok(())
+    }
+}
+
 fn entry(
     u: &mut Ui,
     p: Palette,
@@ -311,6 +475,7 @@ impl App {
         result
     }
     pub fn list(&mut self, c: &Context, p: Palette) -> Res<()> {
+        let mut pending = None;
         let mut add = false;
         SidePanel::left("list")
             .default_width(302.)
@@ -400,14 +565,35 @@ impl App {
                     for n in visible {
                         let on = self.id == n.id;
                         let width = u.available_width();
-                        let (r, res) = u.allocate_exact_size(vec2(width, 94.), Sense::click());
+                        let (_, r) = u.allocate_space(vec2(width, 94.));
+                        // Sorting or filtering must not retarget an open menu.
+                        let res = u.interact(
+                            r,
+                            u.id().with(("note-card", n.id, self.epoch)),
+                            Sense::click(),
+                        );
+                        res.context_menu(|u| {
+                            u.set_width(222.);
+                            if let Some(action) = note_menu(u, p, n, None) {
+                                pending = Some((n.id, action));
+                                u.close_menu();
+                            }
+                        });
                         if res.clicked() {
                             self.overview.deselected = on && u.input(|i| i.modifiers.ctrl);
                             self.id = if self.overview.deselected { -1 } else { n.id };
                             self.info = false;
                             self.typing = false
                         }
-                        if on || res.hovered() {
+                        if res.context_menu_opened() {
+                            u.painter().rect(
+                                r,
+                                6,
+                                mix(p.bg, p.ac, 12),
+                                Stroke::new(1., mix(p.bg, p.ac, 55)),
+                                StrokeKind::Inside,
+                            );
+                        } else if on || res.hovered() {
                             u.painter()
                                 .rect_filled(r, 6, mix(p.bg, p.fg, if on { 6 } else { 3 }));
                         } else {
@@ -459,14 +645,16 @@ impl App {
                     }
                 });
             });
-        if add {
+        if let Some((id, action)) = pending {
+            self.note_action(c, id, action)?;
+        } else if add {
             self.create()?
         }
         Ok(())
     }
     pub fn editor(&mut self, c: &Context, p: Palette) -> Res<()> {
         let mut result = Ok(());
-        let mut action = 0;
+        let mut action = None;
         CentralPanel::default()
             .frame(Frame::new().fill(p.bg).inner_margin(10))
             .show(c, |u| {
@@ -548,109 +736,16 @@ impl App {
                                     &more,
                                     PopupCloseBehavior::CloseOnClick,
                                     |u| {
-                                        u.spacing_mut().item_spacing.y = 2.;
                                         let mode = if self.focus {
-                                            2
+                                            NoteAction::Focus
                                         } else if self.compact {
-                                            1
+                                            NoteAction::List
                                         } else {
-                                            0
+                                            NoteAction::AllPanes
                                         };
-                                        let items = [
-                                            (ic::COLUMNS, "Теги, список и редактор"),
-                                            (ic::SIDEBAR, "Список и редактор"),
-                                            (ic::ARROWS_OUT, "Только редактор"),
-                                            (ic::COPY, "Копировать Markdown"),
-                                            if n.pin {
-                                                (ic::PUSH_PIN_SLASH, "Открепить")
-                                            } else {
-                                                (ic::PUSH_PIN, "Закрепить")
-                                            },
-                                            if n.state == 0 {
-                                                (ic::ARCHIVE, "В архив")
-                                            } else {
-                                                (ic::ARROW_U_UP_LEFT, "Восстановить")
-                                            },
-                                            (ic::LOCK_OPEN, "Вернуть из сейфа"),
-                                            (
-                                                ic::TRASH,
-                                                if n.state == 2 {
-                                                    "Удалить навсегда"
-                                                } else {
-                                                    "В корзину"
-                                                },
-                                            ),
-                                            (ic::GEAR, "Настройки"),
-                                        ];
-                                        for (i, (glyph, title)) in items.into_iter().enumerate() {
-                                            if i == 6 && !self.zone {
-                                                continue;
-                                            }
-                                            if i == 3 || i == 8 {
-                                                u.separator();
-                                            }
-                                            let (r, hit) = u.allocate_exact_size(
-                                                vec2(u.available_width(), 31.),
-                                                Sense::click(),
-                                            );
-                                            let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
-                                            let ink = if i == 7 {
-                                                if p.bg.g() > 150 {
-                                                    rgb(0xb02a40)
-                                                } else {
-                                                    rgb(0xff8385)
-                                                }
-                                            } else {
-                                                p.ac
-                                            };
-                                            if hit.hovered() || hit.has_focus() || i == mode {
-                                                u.painter().rect_filled(
-                                                    r,
-                                                    9,
-                                                    mix(
-                                                        bg,
-                                                        ink,
-                                                        if hit.hovered() || hit.has_focus() {
-                                                            18
-                                                        } else {
-                                                            10
-                                                        },
-                                                    ),
-                                                );
-                                            }
-                                            let left = r.left_center();
-                                            u.painter().text(
-                                                left + vec2(18., 0.),
-                                                Align2::CENTER_CENTER,
-                                                glyph,
-                                                FontId::proportional(17.),
-                                                ink,
-                                            );
-                                            u.painter().text(
-                                                left + vec2(36., 0.),
-                                                Align2::LEFT_CENTER,
-                                                title,
-                                                FontId::proportional(14.),
-                                                if i == 7 || i == mode { ink } else { p.fg },
-                                            );
-                                            if i == mode || i == 2 {
-                                                let (suffix, color, size) = if i == mode {
-                                                    (ic::CHECK, p.ac, 16.)
-                                                } else {
-                                                    ("F11", p.dim, 12.)
-                                                };
-                                                u.painter().text(
-                                                    r.right_center() - vec2(12., 0.),
-                                                    Align2::RIGHT_CENTER,
-                                                    suffix,
-                                                    FontId::proportional(size),
-                                                    color,
-                                                );
-                                            }
-                                            if hit.clicked() {
-                                                action = i + 1;
-                                                u.memory_mut(|m| m.close_popup());
-                                            }
+                                        action = note_menu(u, p, n, Some(mode));
+                                        if action.is_some() {
+                                            u.memory_mut(|m| m.close_popup());
                                         }
                                     },
                                 );
@@ -807,40 +902,11 @@ impl App {
                             });
                         });
                 }
-                match action {
-                    1 => {
-                        self.compact = false;
-                        self.focus = false
-                    }
-                    2 => {
-                        self.focus = false;
-                        self.compact = true
-                    }
-                    3 => self.focus = true,
-                    4 => c.copy_text(n.text.clone()),
-                    5 => {
-                        n.pin = !n.pin;
-                        self.dirty = true
-                    }
-                    6 => {
-                        n.state = if n.state == 0 { 1 } else { 0 };
-                        self.dirty = true;
-                        self.focus = false
-                    }
-                    7 if self.zone => self.page = Page::Reveal,
-                    8 => {
-                        if n.state == 2 {
-                            self.page = Page::Delete
-                        } else {
-                            n.state = 2;
-                            self.dirty = true;
-                            self.focus = false
-                        }
-                    }
-                    9 => self.page = Page::Themes,
-                    _ => {}
-                }
             });
-        result
+        result?;
+        if let Some(action) = action {
+            self.note_action(c, self.id, action)?;
+        }
+        Ok(())
     }
 }

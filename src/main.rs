@@ -29,7 +29,7 @@ enum Page {
     Desk,
     Themes,
     Password(bool, bool),
-    Delete,
+    Delete(i64),
     Reveal,
     Enroll,
     Tag,
@@ -409,7 +409,7 @@ impl App {
                         .show(u, |u| {
                             u.set_width(360.);
                             u.label(
-                                RichText::new(if self.page == Page::Delete {
+                                RichText::new(if matches!(self.page, Page::Delete(_)) {
                                     ic::TRASH
                                 } else {
                                     ic::LOCK_KEY
@@ -469,8 +469,17 @@ impl App {
                                     u.add_space(14.);
                                     ok = primary(u, p, "Вернуть")
                                 }
-                                Page::Delete => {
+                                Page::Delete(id) => {
                                     label(u, "Удалить заметку навсегда?", 19., p.fg);
+                                    if let Some(n) = self.notes.iter().find(|n| n.id == id) {
+                                        u.add_space(8.);
+                                        label(
+                                            u,
+                                            &short(&markdown::plain(title(n)), 44),
+                                            15.,
+                                            p.dim,
+                                        );
+                                    }
                                     u.add_space(16.);
                                     ok = primary(u, p, "Удалить")
                                 }
@@ -481,7 +490,7 @@ impl App {
                         });
                 });
             });
-        if self.page != Page::Delete {
+        if !matches!(self.page, Page::Delete(_)) {
             ok |= enter
         }
         if ok {
@@ -502,13 +511,19 @@ impl App {
                     self.clear();
                     self.page = Page::Desk;
                 }
-                Page::Delete => {
+                Page::Delete(id) => {
                     self.db
                         .0
-                        .execute("DELETE FROM notes WHERE id=? AND state=2", [self.id])
+                        .execute(
+                            "DELETE FROM notes WHERE id=? AND state=2 AND secret=?",
+                            rusqlite::params![id, self.zone],
+                        )
                         .map_err(|e| e.to_string())?;
-                    self.notes.retain(|n| n.id != self.id);
-                    self.id = -1;
+                    self.notes.retain(|n| n.id != id || n.state != 2);
+                    if self.id == id {
+                        self.id = -1;
+                        self.info = false;
+                    }
                     self.page = Page::Desk;
                 }
                 _ => {}
@@ -565,7 +580,10 @@ impl App {
             if self.page != Page::Desk {
                 return Ok(());
             }
-            self.list(c, p)?
+            self.list(c, p)?;
+            if self.page != Page::Desk {
+                return Ok(());
+            }
         }
         if !self.tools.busy() && c.input(|i| !i.raw.dropped_files.is_empty()) {
             if self.current().is_none() {
