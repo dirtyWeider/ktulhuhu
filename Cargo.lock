@@ -1035,7 +1035,7 @@ dependencies = [
 
 [[package]]
 name = "ktilhuhu"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "arboard",
  "argon2",

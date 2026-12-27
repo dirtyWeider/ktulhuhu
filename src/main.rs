@@ -28,6 +28,7 @@ enum Page {
     Password(bool, bool),
     Delete,
     Reveal,
+    Enroll,
     Tag,
 }
 struct App {
@@ -198,9 +199,9 @@ impl App {
         self.id = self.notes.first().map_or(-1, |n| n.id);
         self.epoch += 1;
         self.focus = false;
-        if !z {
-            self.keys[1] = None
-        }
+        self.keys[usize::from(!z)] = None;
+        self.tab = 0;
+        self.typing = false;
         Ok(())
     }
     fn current(&self) -> Option<usize> {
@@ -247,6 +248,12 @@ impl App {
         self.save()?;
         self.clear();
         self.keys = [None, None];
+        self.zone = false;
+        self.info = false;
+        self.tab = 0;
+        self.filter = 0;
+        self.focus = false;
+        self.typing = false;
         self.tag_ui = Default::default();
         self.tools = Default::default();
         self.recording = false;
@@ -267,33 +274,91 @@ impl App {
         }
         Ok(())
     }
-    fn auth(&mut self, z: bool, set: bool) -> Res<()> {
-        let i = z as usize;
+    fn begin_enrollment(&mut self) -> Res<()> {
+        if self.page != Page::Password(false, false) || !self.configured[0] || self.configured[1] {
+            return Err("Не удалось открыть приложение".into());
+        }
+        // Verify ownership without keeping the main key or loading ordinary notes.
+        self.db
+            .unlock(false, &self.pw)
+            .map_err(|_| "Не удалось открыть приложение")?;
+        self.clear();
+        self.page = Page::Enroll;
+        self.last = Instant::now();
+        Ok(())
+    }
+    fn auth(&mut self, mut z: bool, set: bool) -> Res<()> {
+        let enroll = self.page == Page::Enroll;
         let key = if set {
+            if z && self.configured[1] && !self.zone {
+                return Err("Сначала войдите в раздел".into());
+            }
+            if z && !self.configured[1] && self.configured[0] && !enroll {
+                return Err("Требуется подтверждение входа".into());
+            }
             if self.pw != self.repeat {
                 return Err("Пароли не совпадают".into());
             }
-            let old = if self.configured[i] {
+            let old = if self.configured[z as usize] {
                 Some(self.db.unlock(z, &self.old)?)
             } else {
                 None
             };
+            if self.configured[usize::from(!z)] && self.db.unlock(!z, &self.pw).is_ok() {
+                return Err("Выберите другой пароль".into());
+            }
             self.db.password(z, &self.pw, old.as_ref())?
+        } else if !z {
+            // Always try both configured records. Older installations may have
+            // identical passwords; the main section wins in that case.
+            let normal = self.db.unlock(false, &self.pw);
+            let private = if self.configured[1] {
+                self.db.unlock(true, &self.pw).ok()
+            } else {
+                None
+            };
+            match (normal, private) {
+                (Ok(k), _) => k,
+                (_, Some(k)) => {
+                    z = true;
+                    k
+                }
+                _ => return Err("Не удалось открыть приложение".into()),
+            }
         } else {
-            self.db.unlock(z, &self.pw)?
+            self.db.unlock(true, &self.pw)?
         };
         self.last = Instant::now();
-        self.keys[i] = Some(key);
-        self.configured[i] = true;
+        self.configured[z as usize] = true;
+        self.keys[z as usize] = Some(key);
         if self.move_note {
-            self.transfer()?
+            let result = self.transfer();
+            self.keys[1] = None;
+            result?;
         } else {
-            self.load(z && (!set || self.zone))?
+            let target = z && (!set || self.zone || enroll);
+            if let Err(e) = self.load(target) {
+                if !set || enroll {
+                    self.keys[z as usize] = None;
+                }
+                return Err(e);
+            }
         }
         self.page = Page::Desk;
         self.unlocking = false;
         self.clear();
         Ok(())
+    }
+    fn reveal_note(&mut self) -> Res<()> {
+        if !self.zone {
+            return Err("Нет доступа".into());
+        }
+        if self.configured[0] {
+            self.keys[0] = Some(self.db.unlock(false, &self.pw)?);
+        }
+        let result = self.transfer();
+        self.keys[0] = None;
+        result
     }
     fn transfer(&mut self) -> Res<()> {
         let i = self.current().ok_or("Нет заметки")?;
@@ -317,6 +382,7 @@ impl App {
     }
     fn dialog(&mut self, c: &Context, p: Palette) -> Res<()> {
         let mut ok = false;
+        let enter = c.input(|i| i.key_pressed(eg::Key::Enter));
         let mut cancel = c.input(|i| i.key_pressed(eg::Key::Escape));
         if self.page == Page::Tag {
             return self.tag_dialog(c, p);
@@ -327,43 +393,110 @@ impl App {
         if let Page::Password(z, false) = self.page {
             return self.unlock_view(c, z);
         }
-        let res = Ok(());
-        CentralPanel::default().frame(Frame::new().fill(p.side)).show(c,|u|{
- let themes=self.page==Page::Themes;
- u.add_space(((u.available_height()-if themes{535.}else{405.})*0.5).max(5.));
- u.vertical_centered(|u|{
- u.set_max_width(if themes{620.}else{414.});
- Frame::new().fill(p.bg).corner_radius(18).inner_margin(25).show(u,|u|{
- u.set_width(if themes{560.}else{350.});
- match self.page{
- Page::Themes=> unreachable!(),
- Page::Password(z,set)=>{
- u.add(eg::Image::new(&self.logo).fit_to_exact_size(vec2(52.,52.)).corner_radius(14));u.add_space(11.);
- u.label(RichText::new(if z{"Личный раздел"}else{"ktilhuhu"}).font(bold(24.)));
- u.add_space(6.);
- label(u,if set{"Не менее 10 символов. Восстановить забытый пароль нельзя."}else if self.move_note{"Введите пароль сейфа, чтобы скрыть заметку."}else{"Введите пароль для доступа."},14.,p.dim);
- u.add_space(12.);
- if set&&self.configured[z as usize]{password(u,&mut self.old,"Текущий пароль")}
- password(u,&mut self.pw,if set{"Новый пароль"}else{"Пароль"});
- if set{password(u,&mut self.repeat,"Повторите пароль")}
- u.add_space(12.);ok=primary(u,p,if set{"Установить пароль"}else{"Открыть"})||c.input(|i|i.key_pressed(eg::Key::Enter));
- if z||set{cancel|=u.button("Отмена").clicked()}
- }
- Page::Reveal=>{label(u,"Вернуть в обычные заметки?",19.,p.fg);label(u,"Заметка будет видна вне сейфа. Без пароля на вход текст хранится открыто.",14.,p.dim);u.add_space(16.);ok=primary(u,p,"Вернуть");cancel|=u.button("Отмена").clicked()}
- Page::Delete=>{label(u,"Удалить заметку навсегда?",19.,p.fg);u.add_space(16.);ok=primary(u,p,"Удалить");cancel|=u.button("Отмена").clicked()}
- _=>{}
- }
- });
- });
- });
+        CentralPanel::default()
+            .frame(Frame::new().fill(p.side))
+            .show(c, |u| {
+                u.add_space(((u.available_height() - 400.) * 0.5).max(5.));
+                u.vertical_centered(|u| {
+                    Frame::new()
+                        .fill(p.bg)
+                        .corner_radius(18)
+                        .stroke(Stroke::new(1., p.line))
+                        .inner_margin(25)
+                        .show(u, |u| {
+                            u.set_width(360.);
+                            u.label(
+                                RichText::new(if self.page == Page::Delete {
+                                    ic::TRASH
+                                } else {
+                                    ic::LOCK_KEY
+                                })
+                                .size(32.)
+                                .color(p.ac),
+                            );
+                            u.add_space(8.);
+                            match self.page {
+                                Page::Password(_, true) | Page::Enroll => {
+                                    let private = self.page != Page::Password(false, true);
+                                    let existing = self.configured[private as usize];
+                                    u.label(
+                                        RichText::new(if private {
+                                            "Пароль личного раздела"
+                                        } else {
+                                            "Пароль приложения"
+                                        })
+                                        .font(bold(20.)),
+                                    );
+                                    u.add_space(8.);
+                                    label(
+                                        u,
+                                        "Минимум 10 символов. Восстановить забытый пароль нельзя.",
+                                        14.,
+                                        p.dim,
+                                    );
+                                    u.add_space(14.);
+                                    if existing {
+                                        password(u, &mut self.old, "Текущий пароль")
+                                    }
+                                    password(u, &mut self.pw, "Новый пароль");
+                                    password(u, &mut self.repeat, "Повторите пароль");
+                                    u.add_space(14.);
+                                    ok = primary(
+                                        u,
+                                        p,
+                                        if existing {
+                                            "Сохранить пароль"
+                                        } else if private {
+                                            "Создать и открыть"
+                                        } else {
+                                            "Установить пароль"
+                                        },
+                                    );
+                                }
+                                Page::Reveal => {
+                                    u.label(
+                                        RichText::new("Вернуть в обычные заметки?").font(bold(19.)),
+                                    );
+                                    u.add_space(10.);
+                                    if self.configured[0] {
+                                        password(u, &mut self.pw, "Пароль приложения")
+                                    } else {
+                                        label(u, "Заметка будет храниться без пароля.", 14., p.dim)
+                                    }
+                                    u.add_space(14.);
+                                    ok = primary(u, p, "Вернуть")
+                                }
+                                Page::Delete => {
+                                    label(u, "Удалить заметку навсегда?", 19., p.fg);
+                                    u.add_space(16.);
+                                    ok = primary(u, p, "Удалить")
+                                }
+                                _ => unreachable!(),
+                            }
+                            u.add_space(6.);
+                            cancel |= u.button("Отмена").clicked()
+                        });
+                });
+            });
+        if self.page != Page::Delete {
+            ok |= enter
+        }
         if ok {
             match self.page {
-                Page::Password(z, set) => {
-                    self.auth(z, set)?;
+                Page::Password(_, true) | Page::Enroll => {
+                    let result = self.auth(self.page != Page::Password(false, true), true);
                     c.memory_mut(|m| m.data.clear());
+                    if result.is_err() {
+                        self.clear()
+                    }
+                    result?;
                 }
                 Page::Reveal => {
-                    self.transfer()?;
+                    let result = self.reveal_note();
+                    self.pw.zeroize();
+                    c.memory_mut(|m| m.data.clear());
+                    result?;
+                    self.clear();
                     self.page = Page::Desk;
                 }
                 Page::Delete => {
@@ -380,20 +513,27 @@ impl App {
         } else if cancel && self.page != Page::Password(false, false) {
             self.clear();
             c.memory_mut(|m| m.data.clear());
-            self.page = Page::Desk
+            self.page = if self.page == Page::Enroll {
+                self.unlocking = false;
+                Page::Password(false, false)
+            } else {
+                Page::Desk
+            }
         }
-        res
+        Ok(())
     }
     fn draw(&mut self, c: &Context) -> Res<()> {
         let p = palette(c, self.theme);
         chrome::bar(c, p, matches!(self.page, Page::Password(_, false)));
         self.save()?;
-        if self.keys.iter().any(Option::is_some) {
+        if self.page == Page::Enroll || self.keys.iter().any(Option::is_some) {
             c.request_repaint_after(Duration::from_secs(2));
             if self.last.elapsed().as_secs() >= self.options.minutes as u64 * 60
                 || c.input(|i| i.modifiers.ctrl && i.key_pressed(eg::Key::L))
             {
-                self.lock(c)?
+                self.lock(c)?;
+                c.request_repaint();
+                return Ok(());
             }
         }
         if c.input(|i| !i.events.is_empty()) {
@@ -402,7 +542,7 @@ impl App {
         if self.page != Page::Desk {
             return self.dialog(c, p);
         }
-        if access::shortcut(c) == Some(self.combo) {
+        if self.configured[1] && access::shortcut(c) == Some(self.combo) {
             return self.toggle_zone(c);
         }
         if !self.tools.busy() && c.input(|i| i.modifiers.ctrl && i.key_pressed(eg::Key::N)) {

@@ -80,8 +80,8 @@ impl Overview {
             pos2(x, egui::lerp(bands[2].0..=area.bottom(), 0.61)),
             Align2::CENTER_CENTER,
             count_label(self.count),
-            FontId::proportional((area.height() * 0.029).clamp(16., 26.)),
-            mix(p.fg, p.ac, 22),
+            FontId::proportional((area.height() * 0.021).clamp(14., 19.)),
+            tone,
         );
     }
 }

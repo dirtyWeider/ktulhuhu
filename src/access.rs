@@ -84,11 +84,11 @@ impl App {
     pub fn toggle_zone(&mut self, c: &Context) -> Res<()> {
         self.save()?;
         if self.zone {
-            self.load(false)?
+            return self.lock(c);
         } else {
             self.clear();
             self.unlocking = true;
-            self.page = Page::Password(true, !self.configured[1]);
+            self.page = Page::Password(true, false);
             self.info = false;
         }
         c.memory_mut(|m| m.data.clear());

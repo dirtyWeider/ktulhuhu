@@ -32,10 +32,20 @@ fn passwords_and_restart() -> Res<()> {
     a.repeat = other.into();
     a.auth(false, true)?;
     assert!(a.db.unlock(false, pw).is_err());
+    a.lock(&c)?;
+    a.pw = other.into();
+    a.begin_enrollment()?;
     a.pw = pw.into();
     a.repeat = pw.into();
-    a.move_note = true;
     a.auth(true, true)?;
+    assert!(a.zone && a.keys[0].is_none());
+    a.lock(&c)?;
+    a.pw = other.into();
+    a.auth(false, false)?;
+    a.pw = pw.into();
+    a.move_note = true;
+    a.auth(true, false)?;
+    assert!(!a.zone && a.keys[1].is_none());
     assert!(a.notes.is_empty());
     drop(a);
     assert!(!String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains("UniqueSecret"));
@@ -109,11 +119,19 @@ cargo build --release
         Page::Desk,
         Page::Desk,
         Page::Desk,
+        Page::Themes,
+        Page::Themes,
+        Page::Themes,
     ]
     .into_iter()
     .enumerate()
     {
         a.page = page;
+        if i >= 15 {
+            a.tab = [0, 1, 4][i - 15];
+            a.zone = i == 17;
+            a.configured = [true, true];
+        }
         if i == 7 {
             a.tab = 4;
         }
@@ -189,7 +207,7 @@ fn main() {
         }
         if i == 12 {
             a.tools = Default::default();
-            a.theme = 15;
+            a.theme = 18;
             a.filter = 3;
         }
         if i == 13 {
@@ -430,6 +448,8 @@ fn shortcut_and_secret_metadata() -> Res<()> {
     a.toggle_zone(&c)?;
     assert!(!a.zone && a.keys[1].is_none());
     assert!(a.tag_ui.entries.is_empty());
+    a.pw = pass.into();
+    a.auth(true, false)?;
     a.old = pass.into();
     a.pw = "updated passphrase".into();
     a.repeat = a.pw.clone();
@@ -1038,4 +1058,82 @@ fn overview_uhd() {
         .save(std::env::temp_dir().join(format!("uhd-{}.png", scale * 100.)))
         .unwrap();
     }
+}
+
+#[test]
+fn lock_screen_routes_and_isolates_sections() -> Res<()> {
+    let c = Context::default();
+    let mut a = App::init(&c, memory())?;
+    let normal = "main password";
+    let secret = "private password";
+    a.pw = normal.into();
+    a.repeat = normal.into();
+    a.auth(false, true)?;
+    a.lock(&c)?;
+    let press = |a: &mut App, key, modifiers| {
+        let mut result = Ok(());
+        let _ = c.run(
+            RawInput {
+                modifiers,
+                events: [true, false]
+                    .into_iter()
+                    .map(|pressed| Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed,
+                        repeat: false,
+                        modifiers,
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            |ctx| result = a.draw(ctx),
+        );
+        result
+    };
+    let setup = Modifiers::CTRL | Modifiers::SHIFT;
+    a.unlocking = true;
+    a.pw = "bad".into();
+    assert!(press(&mut a, eg::Key::Enter, setup).is_err());
+    assert!(a.page == Page::Password(false, false) && a.pw.is_empty());
+    a.pw = normal.into();
+    press(&mut a, eg::Key::Enter, setup)?;
+    assert!(a.page == Page::Enroll && a.keys.iter().all(Option::is_none));
+    press(&mut a, eg::Key::Escape, Modifiers::NONE)?;
+    assert!(a.page == Page::Password(false, false) && !a.configured[1]);
+    a.unlocking = true;
+    a.pw = normal.into();
+    press(&mut a, eg::Key::Enter, setup)?;
+    a.pw = normal.into();
+    a.repeat = normal.into();
+    assert!(a.auth(true, true).is_err());
+    a.pw = secret.into();
+    a.repeat = secret.into();
+    press(&mut a, eg::Key::Enter, Modifiers::NONE)?;
+    assert!(a.zone && a.keys[0].is_none());
+    a.create()?;
+    a.notes[0].text = "private content".into();
+    a.dirty = true;
+    a.lock(&c)?;
+    a.unlocking = true;
+    a.pw = "bad".into();
+    assert!(press(&mut a, eg::Key::Enter, Modifiers::NONE).is_err());
+    assert!(a.notes.is_empty() && a.keys.iter().all(Option::is_none));
+    a.pw = secret.into();
+    press(&mut a, eg::Key::Enter, Modifiers::NONE)?;
+    assert!(a.zone && a.keys[0].is_none() && a.keys[1].is_some());
+    assert_eq!(a.notes[0].text, "private content");
+    a.pw = "bad".into();
+    assert!(a.reveal_note().is_err());
+    a.pw = normal.into();
+    a.reveal_note()?;
+    assert!(a.notes.is_empty() && a.keys[0].is_none());
+    a.toggle_zone(&c)?;
+    assert!(a.page == Page::Password(false, false));
+    a.unlocking = true;
+    a.pw = normal.into();
+    press(&mut a, eg::Key::Enter, Modifiers::NONE)?;
+    assert!(!a.zone && a.keys[1].is_none());
+    assert_eq!(a.notes[0].text, "private content");
+    Ok(())
 }

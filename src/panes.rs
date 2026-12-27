@@ -99,7 +99,37 @@ fn tag_icon(name: &str, branch: bool) -> &'static str {
         _ => ic::HASH,
     }
 }
+const SECTIONS: [(&str, &str); 5] = [
+    (ic::NOTE, "Заметки"),
+    (ic::PUSH_PIN, "Закреплённые"),
+    (ic::CHECK_SQUARE, "Задачи"),
+    (ic::ARCHIVE, "Архив"),
+    (ic::TRASH, "Корзина"),
+];
 impl App {
+    fn section_title(&self) -> (&'static str, &str) {
+        if !self.tag.is_empty() {
+            let name = self.tag.rsplit('/').next().unwrap();
+            let index = self.tag_ui.info(&self.tag).0;
+            let glyph = if index != 0 {
+                tagui::ICONS[index].1
+            } else {
+                let prefix = format!("{}/", self.tag);
+                let branch = self
+                    .notes
+                    .iter()
+                    .filter(|n| n.state == 0)
+                    .any(|n| tags(&n.text).iter().any(|t| t.starts_with(&prefix)));
+                tag_icon(name, branch)
+            };
+            (glyph, name)
+        } else if self.zone && self.filter == 0 {
+            (ic::LOCK_KEY, "Личный раздел")
+        } else {
+            SECTIONS[self.filter]
+        }
+    }
+
     pub fn nav(&mut self, c: &Context, p: Palette) -> Res<()> {
         let mut result = Ok(());
         SidePanel::left("nav")
@@ -122,16 +152,7 @@ impl App {
                 u.add_space(13.);
                 u.spacing_mut().item_spacing.y = 1.;
                 let expanded = self.options.expanded;
-                for (i, (g, t)) in [
-                    (ic::NOTE, "Заметки"),
-                    (ic::PUSH_PIN, "Закреплённые"),
-                    (ic::CHECK_SQUARE, "Задачи"),
-                    (ic::ARCHIVE, "Архив"),
-                    (ic::TRASH, "Корзина"),
-                ]
-                .iter()
-                .enumerate()
-                {
+                for (i, (g, t)) in SECTIONS.iter().enumerate() {
                     if !expanded && (i == 1 || i == 2) {
                         continue;
                     }
@@ -300,17 +321,24 @@ impl App {
                     if icon(u, ic::SIDEBAR, "Теги", p.ac) {
                         self.compact = !self.compact
                     }
-                    let head = if !self.tag.is_empty() {
-                        self.tag.rsplit('/').next().unwrap()
-                    } else if self.zone {
-                        "Сейф"
-                    } else {
-                        ["Заметки", "Закреплённые", "Задачи", "Архив", "Корзина"][self.filter]
-                    };
-                    u.add_sized(
-                        [u.available_width() - 92., 30.],
-                        Label::new(RichText::new(head).font(bold(15.))).truncate(),
+                    let (glyph, head) = self.section_title();
+                    let width = (u.available_width() - 92.).max(38.);
+                    let (rect, hit) = u.allocate_exact_size(vec2(width, 30.), Sense::hover());
+                    let painter = u.painter().with_clip_rect(rect.intersect(u.clip_rect()));
+                    let mut job =
+                        egui::text::LayoutJob::simple_singleline(head.into(), bold(15.), p.fg);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(width - 24.);
+                    let title = u.fonts(|f| f.layout_job(job));
+                    let start = rect.center() - vec2((title.size().x + 23.) * 0.5, 0.);
+                    painter.text(
+                        start + vec2(8., 0.),
+                        Align2::CENTER_CENTER,
+                        glyph,
+                        FontId::proportional(18.),
+                        p.ac,
                     );
+                    painter.galley(start + vec2(23., -title.size().y * 0.5), title, p.fg);
+                    hit.on_hover_text(if self.tag.is_empty() { head } else { &self.tag });
                     u.with_layout(Layout::right_to_left(Align::Center), |u| {
                         if circle(
                             u,
