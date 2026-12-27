@@ -444,6 +444,7 @@ pub fn inline(
                 .return_key(None)
                 .layouter(&mut lay)
                 .show(&mut child);
+            links::interact(&child, &output, p, o.hide);
             let res = output.response;
             if res.clicked() || res.drag_started() {
                 let anchor = tools

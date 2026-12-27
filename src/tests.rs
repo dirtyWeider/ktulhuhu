@@ -124,11 +124,18 @@ cargo build --release
         Page::Themes,
         Page::Desk,
         Page::Desk,
+        Page::Desk,
     ]
     .into_iter()
     .enumerate()
     {
         a.page = page;
+        if i == 20 {
+            a.tools = Default::default();
+            a.theme = 16;
+            c.memory_mut(|m| m.close_popup());
+            a.notes[0].text="Сетапы\n[Заявка № 596161](https://example.org/tickets/596161) — установка системы\n\n| Сервер | Ссылка | Статус |\n| --- | --- | --- |\n| EASY0084 | [Тикет](https://example.org/84) | Готово |\n| SRV0332 | [Тикет](https://example.org/332) | В работе |\n\n## План проверки\n- [x] Проверить доступ\n  - [ ] Запросить IPKVM\n  - [ ] Проверить загрузку через UEFI Shell\n- Сохранить отчёт\n  - Приложить снимки экрана\n  - Указать номер заявки".into();
+        }
         if i == 19 {
             a.tools = Default::default();
             a.theme = 15;
@@ -245,11 +252,19 @@ fn main() {
             );
         }
         let mut output = FullOutput::default();
-        for pass in 0..if i == 19 { 12 } else { 3 } {
+        for pass in 0..if i == 20 {
+            14
+        } else if i == 19 {
+            12
+        } else {
+            3
+        } {
             output.append(c.run(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 780.))),
-                    events: if i == 18 && pass == 0 {
+                    events: if i == 20 && pass == 1 {
+                        vec![Event::PointerMoved(pos2(746., 229.))]
+                    } else if i == 18 && pass == 0 {
                         vec![Event::PointerGone]
                     } else if i == 18 && pass == 1 {
                         vec![Event::Text("BMC".into())]
@@ -1248,4 +1263,155 @@ fn hidden_fence_keyboard_and_pointer() {
     markdown::cursor(&c, id, end + 4..end + 4);
     frame(&mut n, key(eg::Key::Backspace), false);
     assert_eq!(n.text, original.replace("```\n##", "``\n##"));
+}
+
+fn list_frame(c: &Context, n: &mut Note, events: Vec<Event>) -> FullOutput {
+    let o = Options::get(&memory());
+    let modifiers = events
+        .iter()
+        .find_map(|e| {
+            if let Event::Key { modifiers, .. } = e {
+                Some(*modifiers)
+            } else {
+                None
+            }
+        })
+        .unwrap_or_default();
+    c.run(
+        RawInput {
+            events,
+            modifiers,
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(620., 560.))),
+            ..Default::default()
+        },
+        |ctx| {
+            let p = palette(ctx, 16);
+            CentralPanel::default().show(ctx, |u| {
+                markdown::edit(u, n, Id::new("lists"), p, o, false, &mut Default::default());
+            });
+        },
+    )
+}
+fn list_click(c: &Context, n: &mut Note, pos: Pos2) -> FullOutput {
+    let ptr = |pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let hovered = list_frame(c, n, vec![Event::PointerMoved(pos)]);
+    assert_eq!(
+        hovered.platform_output.cursor_icon,
+        CursorIcon::PointingHand,
+        "{pos:?}"
+    );
+    list_frame(c, n, vec![ptr(true)]);
+    list_frame(c, n, vec![ptr(false)])
+}
+
+#[test]
+fn clickable_links_and_nested_tasks() {
+    let c = Context::default();
+    fonts(&c);
+    let mut n = new_note(false);
+    n.text="Задачи\n[Обзор](https://example.org/a_(b))\n\n| Задача | Ссылка |\n| --- | --- |\n| Сервер | [Тикет](https://example.org/2) |\n\n  - [ ] Проверка\nhttps://example.org/a_b?q=5.".into();
+    list_frame(&c, &mut n, vec![]);
+    let out = list_frame(&c, &mut n, vec![]);
+    let centers = out
+        .shapes
+        .iter()
+        .filter_map(|s| {
+            if let Shape::Text(t) = &s.shape {
+                Some(t)
+            } else {
+                None
+            }
+        })
+        .flat_map(|t| {
+            t.galley.rows.iter().flat_map(move |r| {
+                r.glyphs
+                    .iter()
+                    .filter(|g| matches!(g.chr, 'О' | 'Т' | 'П' | 'h') && g.font_height > 5.)
+                    .map(move |g| (g.chr, g.logical_rect().center() + t.pos.to_vec2()))
+            })
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    for (ch, expected) in [
+        ('О', "https://example.org/a_(b)"),
+        ('Т', "https://example.org/2"),
+        ('h', "https://example.org/a_b?q=5"),
+    ] {
+        let result = list_click(&c, &mut n, centers[&ch]);
+        assert!(
+            result
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd,OutputCommand::OpenUrl(url) if url.url==expected)),
+            "{ch} {:?}",
+            result.platform_output.commands
+        );
+    }
+    let check = centers[&'П'] - vec2(18., 0.);
+    list_click(&c, &mut n, check);
+    assert!(n.text.contains("  - [x] Проверка"));
+    assert!(!lists::pending(&n.text));
+    list_click(&c, &mut n, check);
+    assert!(lists::pending(&n.text));
+}
+
+#[test]
+fn task_keyboard_indent_enter() {
+    let c = Context::default();
+    fonts(&c);
+    let mut n = new_note(false);
+    n.text = "Задачи\n- [x] Один".into();
+    let id = Id::new("lists");
+    let end = n.text.chars().count();
+    list_frame(&c, &mut n, vec![]);
+    markdown::cursor(&c, id, end..end);
+    list_frame(&c, &mut n, vec![]);
+    let press = |n: &mut Note, key, modifiers| {
+        let events = [true, false]
+            .into_iter()
+            .map(|pressed| Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed,
+                repeat: false,
+                modifiers,
+            })
+            .collect();
+        list_frame(&c, n, events);
+    };
+    press(&mut n, eg::Key::Enter, Modifiers::NONE);
+    assert!(n.text.ends_with("\n- [ ] "));
+    press(&mut n, eg::Key::Tab, Modifiers::NONE);
+    assert!(n.text.ends_with("\n  - [ ] "), "{:?}", n.text);
+    list_frame(&c, &mut n, vec![Event::Text("Два".into())]);
+    press(&mut n, eg::Key::Enter, Modifiers::NONE);
+    assert!(n.text.ends_with("  - [ ] Два\n  - [ ] "), "{:?}", n.text);
+    press(&mut n, eg::Key::Tab, Modifiers::SHIFT);
+    assert!(n.text.ends_with("\n- [ ] "));
+    press(&mut n, eg::Key::Enter, Modifiers::NONE);
+    assert!(n.text.ends_with("Два\n"), "{:?}", n.text);
+    n.text = "Задачи\n- один\n- два".into();
+    let end = n.text.chars().count();
+    markdown::cursor(&c, id, 7..end);
+    press(&mut n, eg::Key::Tab, Modifiers::NONE);
+    assert_eq!(n.text, "Задачи\n  - один\n  - два");
+    press(&mut n, eg::Key::Tab, Modifiers::SHIFT);
+    assert_eq!(n.text, "Задачи\n- один\n- два");
+    markdown::cursor(&c, id, end..end);
+    press(&mut n, eg::Key::Enter, Modifiers::NONE);
+    assert!(n.text.ends_with("два\n- "));
+    press(&mut n, eg::Key::Backspace, Modifiers::NONE);
+    assert!(n.text.ends_with("два\n"));
+    list_frame(&c, &mut n, vec![Event::Text("- [ ] ".into())]);
+    press(&mut n, eg::Key::Backspace, Modifiers::NONE);
+    assert!(n.text.ends_with("два\n"), "{:?}", n.text);
+    let mut s = "  - пункт".to_owned();
+    markdown::wrap(&mut s, 3..3, 1);
+    assert_eq!(s, "  - [ ] пункт");
+    assert!(!lists::pending("```\n- [ ] код\n```"));
 }

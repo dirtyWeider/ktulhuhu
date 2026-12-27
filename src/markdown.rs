@@ -21,7 +21,19 @@ pub fn plain(t: &str) -> String {
 pub fn link_at(s: &str, at: Option<usize>) -> Option<(usize, usize, &str, &str)> {
     for (i, _) in s.match_indices("](") {
         let Some(a) = s[..i].rfind('[') else { continue };
-        let Some(len) = s[i + 2..].find(')') else {
+        let mut depth = 0;
+        let Some(len) = s[i + 2..].split('\n').next()?.find(|ch| match ch {
+            '(' => {
+                depth += 1;
+                false
+            }
+            ')' if depth > 0 => {
+                depth -= 1;
+                false
+            }
+            ')' => true,
+            _ => false,
+        }) else {
             continue;
         };
         let b = i + 3 + len;
@@ -121,7 +133,9 @@ fn layout(
             .take_while(|l| !l.trim_start().starts_with("```"))
             .collect::<Vec<_>>()
             .join("\n");
+        let item = cell.is_none().then(|| lists::item(l)).flatten();
         let big = cell.is_none()
+            && item.is_none()
             && ((i == 0 && !l.starts_with("- [") && !l.starts_with("> ") && !l.starts_with("- "))
                 || l.starts_with("# "));
         let size = o.size;
@@ -182,17 +196,17 @@ fn layout(
         }
         let quote = cell.is_none() && (l.starts_with("> ") || l.trim_end() == ">");
         let mut text = l;
-        if cell.is_none() && o.hide && (l.starts_with("- [ ] ") || l.starts_with("- [x] ")) {
+        if let Some(item) = item.filter(|_| o.hide) {
             add(
-                &l[..6],
-                20.,
-                FontId::proportional(1.),
+                &l[..item.width],
+                item.offset + if item.check.is_some() { 22. } else { 18. },
+                FontId::proportional(0.1),
                 clear,
-                1.,
+                height,
                 clear,
                 false,
             );
-            text = &l[6..];
+            text = &l[item.width..];
         } else if o.hide && (h || quote) {
             let start = l.find(' ').map_or(1, |i| i + 1);
             add(
@@ -237,12 +251,12 @@ fn layout(
                 text = &text[ch.len_utf8()..];
                 continue;
             }
-            if o.hide && !mono && (text.starts_with('[') || text.starts_with("![")) {
+            if !mono && (text.starts_with('[') || text.starts_with("![")) {
                 if let Some((0, b, caption, _)) = link_at(text, Some(0)) {
                     let begin = if text.starts_with('!') { 2 } else { 1 };
                     let hidden = TextFormat {
-                        font_id: FontId::proportional(0.1),
-                        color: clear,
+                        font_id: FontId::proportional(if o.hide { 0.1 } else { sz }),
+                        color: if o.hide { clear } else { p.dim },
                         line_height: Some(lh),
                         ..Default::default()
                     };
@@ -260,6 +274,23 @@ fn layout(
                     );
                     j.append(&text[begin + caption.len()..b], 0., hidden);
                     text = &text[b..];
+                    continue;
+                }
+            }
+            if !mono && text.starts_with(['h', 'H']) {
+                if let Some(url) = links::bare(text) {
+                    j.append(
+                        url,
+                        0.,
+                        TextFormat {
+                            font_id: FontId::proportional(sz),
+                            color: p.ac,
+                            underline: Stroke::new(1., p.ac),
+                            line_height: Some(lh),
+                            ..Default::default()
+                        },
+                    );
+                    text = &text[url.len()..];
                     continue;
                 }
             }
@@ -311,19 +342,22 @@ fn layout(
             let len = text
                 .char_indices()
                 .skip(1)
-                .find(|(_, ch)| {
-                    matches!(
-                        ch,
-                        '*' | '='
-                            | '`'
-                            | '~'
-                            | '_'
-                            | '['
-                            | '!'
-                            | '\u{fe0f}'
-                            | '\u{fe0e}'
-                            | '\u{200d}'
-                    )
+                .find(|(idx, ch)| {
+                    (!mono
+                        && matches!(ch, 'h' | 'H')
+                        && text[..*idx].ends_with(|c: char| c.is_whitespace() || "(<".contains(c)))
+                        || matches!(
+                            ch,
+                            '*' | '='
+                                | '`'
+                                | '~'
+                                | '_'
+                                | '['
+                                | '!'
+                                | '\u{fe0f}'
+                                | '\u{fe0e}'
+                                | '\u{200d}'
+                        )
                 })
                 .map_or(text.len(), |(i, _)| i);
             let chunk = &text[..len];
@@ -344,7 +378,7 @@ fn layout(
                 };
                 let col = if tag && o.hide {
                     Color32::WHITE
-                } else if tag || word.starts_with("http") {
+                } else if tag {
                     p.ac
                 } else {
                     p.fg
@@ -427,10 +461,15 @@ pub fn edit(
     if o.hide {
         fences::snap(u.ctx(), id, &n.text, false);
     }
+    let focused = !tools.busy() && u.memory(|m| m.has_focus(id));
+    let indented = focused && lists::tab(u.ctx(), id, &mut n.text);
     if !tools.busy()
         && o.hide
         && u.memory(|m| m.has_focus(id))
-        && u.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift)
+        && u.input(|i| {
+            (i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Backspace))
+                && !i.modifiers.shift
+        })
     {
         let sel = selection(u.ctx(), id, &n.text);
         if sel.is_empty() {
@@ -445,56 +484,37 @@ pub fn edit(
                 == 0
             {
                 let line = before.rsplit('\n').next().unwrap_or("");
-                if after.is_empty() || after.starts_with('\n') {
-                    if let Some((width, prefix)) = continuation(line) {
-                        if line.len() == width {
-                            let start = sel.start - width;
-                            cursor(u.ctx(), id, start..sel.start);
-                            u.input_mut(|i| {
-                                for ev in &mut i.events {
-                                    if matches!(
-                                        ev,
-                                        Event::Key {
-                                            key: egui::Key::Enter,
-                                            pressed: true,
-                                            ..
-                                        }
-                                    ) {
-                                        *ev = Event::Key {
-                                            key: egui::Key::Backspace,
-                                            physical_key: None,
-                                            pressed: true,
-                                            repeat: false,
-                                            modifiers: Modifiers::NONE,
-                                        }
-                                    }
-                                }
-                            });
+                if u.input(|i| i.key_pressed(eg::Key::Backspace)) {
+                    // Delete the whole hidden prefix instead of exposing half a checkbox.
+                    if let Some(item) = lists::item(line).filter(|i| i.width == line.len()) {
+                        let ws = lists::indent(line);
+                        let skip = if ws.is_empty() {
+                            0
                         } else {
-                            u.input_mut(|i| {
-                                for ev in &mut i.events {
-                                    if matches!(
-                                        ev,
-                                        Event::Key {
-                                            key: egui::Key::Enter,
-                                            pressed: true,
-                                            ..
-                                        }
-                                    ) {
-                                        *ev = Event::Text(format!("\n{prefix}"))
-                                    }
-                                }
-                            });
-                        }
+                            lists::shallower(ws).len()
+                        };
+                        let start = sel.start - item.width;
+                        let end = if ws.is_empty() {
+                            sel.start
+                        } else {
+                            start + ws.len() - skip
+                        };
+                        cursor(u.ctx(), id, start..end);
                     }
-                }
-                for suffix in ["**", "~~", "__", "==", "*", "`"] {
-                    if after.starts_with(suffix)
-                        && before.rsplit('\n').next().unwrap_or("").contains(suffix)
-                    {
-                        let at = sel.start + suffix.len();
-                        cursor(u.ctx(), id, at..at);
-                        break;
+                } else {
+                    lists::enter(
+                        u.ctx(),
+                        id,
+                        line,
+                        sel.start,
+                        after.is_empty() || after.starts_with('\n'),
+                    );
+                    for suffix in ["**", "~~", "__", "==", "*", "`"] {
+                        if after.starts_with(suffix) && line.contains(suffix) {
+                            let at = sel.start + suffix.len();
+                            cursor(u.ctx(), id, at..at);
+                            break;
+                        }
                     }
                 }
             }
@@ -511,6 +531,8 @@ pub fn edit(
     };
     let buffer: &mut dyn TextBuffer = if o.hide { &mut guard } else { guard.text };
     let out = TextEdit::multiline(buffer)
+        // Never let a focus transition turn Tab into a replacement of the selection.
+        .lock_focus(focused)
         .id(id)
         .frame(false)
         .desired_width(f32::INFINITY)
@@ -539,29 +561,7 @@ pub fn edit(
         }
         out.response.request_focus()
     }
-    if out.response.clicked() && u.input(|i| i.modifiers.ctrl) {
-        if let Some(pointer) = out.response.interact_pointer_pos() {
-            let idx = out
-                .galley
-                .cursor_from_pos(pointer - out.galley_pos)
-                .ccursor
-                .index;
-            let pos = byte(&n.text, idx);
-            if let Some((a, _, _, url)) = link_at(&n.text, Some(pos)) {
-                if (url.starts_with("https://") || url.starts_with("http://"))
-                    && !url.chars().any(|v| v.is_whitespace() || v.is_control())
-                    && n.text[..a]
-                        .lines()
-                        .filter(|l| l.trim_start().starts_with("```"))
-                        .count()
-                        % 2
-                        == 0
-                {
-                    u.ctx().open_url(OpenUrl::new_tab(url))
-                }
-            }
-        }
-    }
+    links::interact(u, &out, p, o.hide);
     let tables = if o.hide {
         grid::rows(&n.text)
     } else {
@@ -663,24 +663,39 @@ pub fn edit(
             }
         } else if !fence && o.hide {
             code_badges(&out.galley, row, offset, p, &mut bg);
-            if first && (line.starts_with("- [ ] ") || line.starts_with("- [x] ")) {
-                let checked = line.starts_with("- [x]");
-                let rect = Rect::from_center_size(pos2(left + 9., r.center().y), vec2(20., 20.));
-                painter.text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
+            if let Some(item) = lists::item(&line).filter(|_| first) {
+                let center = pos2(left + item.offset + 9., r.center().y);
+                if let Some((index, checked)) = item.check {
+                    let rect = Rect::from_center_size(center, Vec2::splat(20.));
+                    let hit = u
+                        .interact(rect, id.with(("task", off)), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    if hit.hovered() {
+                        painter.rect_filled(rect, 6, p.ac.gamma_multiply(0.15));
+                    }
+                    let box_rect = Rect::from_center_size(center, Vec2::splat(15.));
                     if checked {
-                        ic::CHECK_SQUARE
+                        painter.rect_filled(box_rect, 4, p.ac);
+                        painter.text(
+                            center,
+                            Align2::CENTER_CENTER,
+                            ic::CHECK,
+                            FontId::proportional(14.),
+                            p.bg,
+                        );
                     } else {
-                        ic::SQUARE
-                    },
-                    FontId::proportional(19.),
-                    p.ac,
-                );
-                if u.interact(rect, id.with(("task", off)), Sense::click())
-                    .clicked()
-                {
-                    toggle = Some((off + 3, checked));
+                        painter.rect_stroke(
+                            box_rect,
+                            4,
+                            Stroke::new(1.5, p.ac),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    if hit.clicked() {
+                        toggle = Some((off + index, checked));
+                    }
+                } else {
+                    painter.circle_filled(center, 2.6, p.ac);
                 }
             }
             if line.trim() == "---" {
@@ -789,13 +804,13 @@ pub fn edit(
         return true;
     }
     if let Some((pos, checked)) = toggle {
-        if matches!(n.text.get(pos..pos + 1), Some("x" | " ")) {
+        if matches!(n.text.get(pos..pos + 1), Some("x" | "X" | " ")) {
             n.text
                 .replace_range(pos..pos + 1, if checked { " " } else { "x" });
             return true;
         }
     }
-    out.response.changed()
+    indented || out.response.changed()
 }
 pub type Span = std::ops::Range<usize>;
 pub fn byte(s: &str, i: usize) -> usize {
@@ -817,7 +832,12 @@ pub fn cursor(c: &Context, id: Id, new: Span) {
         CCursor::new(new.end),
     )));
     st.store(c, id);
-    c.memory_mut(|m| m.request_focus(id));
+    c.memory_mut(|m| {
+        // Re-requesting the current focus resets the widget's Tab filter.
+        if !m.has_focus(id) {
+            m.request_focus(id);
+        }
+    });
     c.request_repaint()
 }
 pub fn wrap(s: &mut String, range: Span, action: usize) -> Span {
@@ -855,8 +875,13 @@ pub fn wrap(s: &mut String, range: Span, action: usize) -> Span {
                 0 => "## ".into(),
                 _ => format!("{} ", "#".repeat(action - 9)),
             };
+            let ws = lists::indent(line);
+            let line = &line[ws.len()..];
+            output.push_str(ws);
             let mut clean = line;
-            if let Some((part, rest)) = line.split_once(' ') {
+            if let Some(item) = lists::item(line) {
+                clean = &line[item.width..];
+            } else if let Some((part, rest)) = line.split_once(' ') {
                 if (!part.is_empty() && part.len() <= 6 && part.chars().all(|c| c == '#'))
                     || part == ">"
                     || part == "-"
@@ -873,7 +898,14 @@ pub fn wrap(s: &mut String, range: Span, action: usize) -> Span {
                     }
                 }
             }
-            if !line.starts_with(&prefix) {
+            let same = if action == 2 {
+                lists::item(line).is_some_and(|i| i.check.is_none())
+            } else if action == 1 {
+                lists::item(line).is_some_and(|i| i.check.is_some())
+            } else {
+                line.starts_with(&prefix)
+            };
+            if !same {
                 output.push_str(&prefix)
             }
             output.push_str(clean);
@@ -945,20 +977,4 @@ pub fn wrap(s: &mut String, range: Span, action: usize) -> Span {
     let len = body.chars().count();
     s.replace_range(a..b, &format!("{leading}{pre}{body}{post}"));
     start..start + len
-}
-
-pub fn continuation(line: &str) -> Option<(usize, String)> {
-    for prefix in ["- [ ] ", "- [x] ", "- ", "> "] {
-        if line.starts_with(prefix) {
-            return Some((prefix.len(), prefix.replace("[x]", "[ ]")));
-        }
-    }
-    let (number, _) = line.split_once(". ")?;
-    if !number.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    Some((
-        number.len() + 2,
-        format!("{}. ", number.parse::<usize>().ok()?.checked_add(1)?),
-    ))
 }

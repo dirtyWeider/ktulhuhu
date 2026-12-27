@@ -6,6 +6,8 @@ mod feedback;
 mod fences;
 mod find;
 mod grid;
+mod links;
+mod lists;
 mod markdown;
 mod media;
 mod overview;
@@ -93,7 +95,7 @@ fn title(n: &Note) -> &str {
 fn matches(n: &Note, f: usize, t: &str, q: &str) -> bool {
     let ok = match f {
         1 => n.state == 0 && n.pin,
-        2 => n.state == 0 && n.text.contains("- [ ]"),
+        2 => n.state == 0 && lists::pending(&n.text),
         3 => n.state == 1,
         4 => n.state == 2,
         _ => n.state == 0,
