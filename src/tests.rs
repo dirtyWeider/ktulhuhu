@@ -122,12 +122,20 @@ cargo build --release
         Page::Themes,
         Page::Themes,
         Page::Themes,
+        Page::Desk,
     ]
     .into_iter()
     .enumerate()
     {
         a.page = page;
-        if i >= 15 {
+        if i == 18 {
+            a.zone = false;
+            a.theme = 18;
+            a.tools = Default::default();
+            a.notes[0].text="Работа с BMC\n\n## Часто встречающиеся проблемы\n\nПроверьте, доступен ли BMC по сети.\n\n## Доступ к BMC\n\nОткройте веб-интерфейс BMC в браузере.".into();
+            a.tools.find.open(Id::new(("document", a.id, a.epoch)));
+        }
+        if (15..18).contains(&i) {
             a.tab = [0, 1, 4][i - 15];
             a.zone = i == 17;
             a.configured = [true, true];
@@ -228,11 +236,15 @@ fn main() {
             );
         }
         let mut output = FullOutput::default();
-        for _ in 0..3 {
+        for pass in 0..3 {
             output.append(c.run(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 780.))),
-                    events: if i == 14 {
+                    events: if i == 18 && pass == 0 {
+                        vec![Event::PointerGone]
+                    } else if i == 18 && pass == 1 {
+                        vec![Event::Text("BMC".into())]
+                    } else if i == 14 {
                         vec![Event::PointerMoved(pos2(1040., 60.))]
                     } else {
                         vec![]

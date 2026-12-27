@@ -604,7 +604,7 @@ pub fn edit(
             first = row.ends_with_newline;
             continue;
         }
-        tools.find.paint(u, row, offset, off);
+        tools.find.paint(u, row, offset, off, p.ac);
         if o.hide && !code {
             if let Some((texture, size)) = tools.media.picture(&line, right - left) {
                 let rect = Rect::from_center_size(pos2((left + right) * 0.5, r.center().y), size);

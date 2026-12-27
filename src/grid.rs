@@ -477,7 +477,7 @@ pub fn inline(
                 );
                 tools
                     .find
-                    .paint(&child, row, output.galley_pos.to_vec2(), byte);
+                    .paint(&child, row, output.galley_pos.to_vec2(), byte, p.ac);
                 byte += row.glyphs.iter().map(|g| g.chr.len_utf8()).sum::<usize>();
             }
             child.painter().set(back, Shape::Vec(badges));
