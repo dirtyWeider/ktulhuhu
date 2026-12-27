@@ -43,6 +43,9 @@ pub fn shortcut(i: &InputState, global: bool) -> bool {
     i.events.iter().any(|e|matches!(e,Event::Key{key,physical_key,pressed:true,modifiers,..} if physical_key.unwrap_or(*key)==eg::Key::F&&modifiers.ctrl&&!modifiers.alt&&modifiers.shift==global))
 }
 impl Find {
+    pub fn is_open(&self, id: Id) -> bool {
+        self.owner == Some(id)
+    }
     pub fn open(&mut self, id: Id) {
         if self.owner != Some(id) {
             *self = Default::default()

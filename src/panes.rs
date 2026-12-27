@@ -489,106 +489,203 @@ impl App {
                         self.focus = false
                     }
                     u.with_layout(Layout::right_to_left(Align::Center), |u| {
+                        let bg = mix(p.bg, p.fg, 7);
                         Frame::new()
-                            .fill(mix(p.bg, p.fg, 10))
-                            .corner_radius(20)
-                            .inner_margin(Margin::symmetric(5, 4))
+                            .fill(bg)
+                            .stroke(Stroke::new(1., mix(bg, p.fg, 12)))
+                            .corner_radius(15)
+                            .inner_margin(Margin::symmetric(5, 6))
                             .show(u, |u| {
                                 u.spacing_mut().item_spacing.x = 2.;
-                                u.spacing_mut().button_padding = Vec2::ZERO;
-                                let widgets = &mut u.visuals_mut().widgets;
-                                for (state, intensity) in [
-                                    (&mut widgets.inactive, 0),
-                                    (&mut widgets.hovered, 19),
-                                    (&mut widgets.active, 32),
-                                    (&mut widgets.open, 25),
-                                ] {
-                                    state.weak_bg_fill =
-                                        p.ac.gamma_multiply(intensity as f32 / 100.);
-                                    state.bg_stroke = Stroke::NONE;
-                                    state.expansion = 0.;
-                                }
-                                let button = |glyph: &'static str, color: Color32| {
-                                    let font = if glyph == "BIU" {
-                                        bold(13.)
-                                    } else {
-                                        FontId::proportional(19.)
+                                let tool =
+                                    |u: &mut Ui, glyph: &'static str, tip: &str, on: bool| {
+                                        let (r, hit) =
+                                            u.allocate_exact_size(vec2(38., 30.), Sense::click());
+                                        let hover = hit.hovered() || hit.has_focus();
+                                        let fill = if hit.is_pointer_button_down_on() {
+                                            30
+                                        } else if hover {
+                                            22
+                                        } else if on {
+                                            13
+                                        } else {
+                                            0
+                                        };
+                                        if fill > 0 {
+                                            u.painter().rect_filled(r, 10, mix(bg, p.ac, fill));
+                                        }
+                                        u.painter().text(
+                                            r.center(),
+                                            Align2::CENTER_CENTER,
+                                            glyph,
+                                            FontId::proportional(19.),
+                                            if on || hover { p.ac } else { p.fg },
+                                        );
+                                        hit.on_hover_cursor(CursorIcon::PointingHand)
+                                            .on_hover_text(tip)
                                     };
-                                    Button::new(RichText::new(glyph).font(font).color(color))
-                                        .min_size(vec2(38., 30.))
-                                        .corner_radius(10)
-                                };
-                                egui::menu::menu_custom_button(
+                                let popup = id.with("note-actions");
+                                let mut more = tool(
                                     u,
-                                    button(ic::DOTS_THREE_VERTICAL, p.ac),
+                                    ic::DOTS_THREE_VERTICAL,
+                                    "Действия с заметкой",
+                                    u.memory(|m| m.is_popup_open(popup)),
+                                );
+                                if more.clicked() {
+                                    u.memory_mut(|m| m.toggle_popup(popup));
+                                }
+                                // Align the menu with the right edge of the toolbar.
+                                more.rect.min =
+                                    pos2(more.rect.right() + 6. - 258., more.rect.bottom() + 14.);
+                                more.rect.max = more.rect.min + vec2(258., 0.);
+                                u.spacing_mut().menu_margin = Margin::same(6);
+                                u.visuals_mut().menu_corner_radius = CornerRadius::same(15);
+                                u.visuals_mut().window_fill = bg;
+                                u.visuals_mut().window_stroke = Stroke::new(1., mix(bg, p.fg, 13));
+                                egui::popup::popup_below_widget(
+                                    u,
+                                    popup,
+                                    &more,
+                                    PopupCloseBehavior::CloseOnClick,
                                     |u| {
-                                        u.spacing_mut().button_padding = vec2(6., 4.);
-                                        u.set_min_width(215.);
-                                        for (i, t) in [
-                                            "Теги, список и редактор",
-                                            "Список и редактор",
-                                            "Только редактор    F11",
-                                            "Копировать Markdown",
+                                        u.spacing_mut().item_spacing.y = 2.;
+                                        let mode = if self.focus {
+                                            2
+                                        } else if self.compact {
+                                            1
+                                        } else {
+                                            0
+                                        };
+                                        let items = [
+                                            (ic::COLUMNS, "Теги, список и редактор"),
+                                            (ic::SIDEBAR, "Список и редактор"),
+                                            (ic::ARROWS_OUT, "Только редактор"),
+                                            (ic::COPY, "Копировать Markdown"),
                                             if n.pin {
-                                                "Открепить"
+                                                (ic::PUSH_PIN_SLASH, "Открепить")
                                             } else {
-                                                "Закрепить"
+                                                (ic::PUSH_PIN, "Закрепить")
                                             },
                                             if n.state == 0 {
-                                                "В архив"
+                                                (ic::ARCHIVE, "В архив")
                                             } else {
-                                                "Восстановить"
+                                                (ic::ARROW_U_UP_LEFT, "Восстановить")
                                             },
-                                            "Вернуть из сейфа",
-                                            if n.state == 2 {
-                                                "Удалить навсегда"
-                                            } else {
-                                                "В корзину"
-                                            },
-                                            "Настройки",
-                                        ]
-                                        .iter()
-                                        .enumerate()
-                                        {
+                                            (ic::LOCK_OPEN, "Вернуть из сейфа"),
+                                            (
+                                                ic::TRASH,
+                                                if n.state == 2 {
+                                                    "Удалить навсегда"
+                                                } else {
+                                                    "В корзину"
+                                                },
+                                            ),
+                                            (ic::GEAR, "Настройки"),
+                                        ];
+                                        for (i, (glyph, title)) in items.into_iter().enumerate() {
                                             if i == 6 && !self.zone {
                                                 continue;
                                             }
-                                            if i == 3 || i == 7 {
+                                            if i == 3 || i == 8 {
                                                 u.separator();
                                             }
-                                            if u.button(*t).clicked() {
+                                            let (r, hit) = u.allocate_exact_size(
+                                                vec2(u.available_width(), 31.),
+                                                Sense::click(),
+                                            );
+                                            let hit = hit.on_hover_cursor(CursorIcon::PointingHand);
+                                            let ink = if i == 7 {
+                                                if p.bg.g() > 150 {
+                                                    rgb(0xb02a40)
+                                                } else {
+                                                    rgb(0xff8385)
+                                                }
+                                            } else {
+                                                p.ac
+                                            };
+                                            if hit.hovered() || hit.has_focus() || i == mode {
+                                                u.painter().rect_filled(
+                                                    r,
+                                                    9,
+                                                    mix(
+                                                        bg,
+                                                        ink,
+                                                        if hit.hovered() || hit.has_focus() {
+                                                            18
+                                                        } else {
+                                                            10
+                                                        },
+                                                    ),
+                                                );
+                                            }
+                                            let left = r.left_center();
+                                            u.painter().text(
+                                                left + vec2(18., 0.),
+                                                Align2::CENTER_CENTER,
+                                                glyph,
+                                                FontId::proportional(17.),
+                                                ink,
+                                            );
+                                            u.painter().text(
+                                                left + vec2(36., 0.),
+                                                Align2::LEFT_CENTER,
+                                                title,
+                                                FontId::proportional(14.),
+                                                if i == 7 || i == mode { ink } else { p.fg },
+                                            );
+                                            if i == mode || i == 2 {
+                                                let (suffix, color, size) = if i == mode {
+                                                    (ic::CHECK, p.ac, 16.)
+                                                } else {
+                                                    ("F11", p.dim, 12.)
+                                                };
+                                                u.painter().text(
+                                                    r.right_center() - vec2(12., 0.),
+                                                    Align2::RIGHT_CENTER,
+                                                    suffix,
+                                                    FontId::proportional(size),
+                                                    color,
+                                                );
+                                            }
+                                            if hit.clicked() {
                                                 action = i + 1;
-                                                u.close_menu()
+                                                u.memory_mut(|m| m.close_popup());
                                             }
                                         }
                                     },
-                                )
-                                .response
-                                .on_hover_cursor(CursorIcon::PointingHand)
-                                .on_hover_text("Ещё");
-                                let tool = |u: &mut Ui, glyph, label: &str, color| {
-                                    u.add(button(glyph, color))
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .on_hover_text(label)
-                                        .clicked()
-                                };
-                                if tool(u, ic::MAGNIFYING_GLASS, "Найти в заметке   Ctrl+F", p.ac)
-                                {
-                                    self.tools.find.open(id);
-                                }
-                                if tool(u, ic::INFO, "Статистика", p.ac) {
-                                    self.info = !self.info;
-                                }
+                                );
                                 if tool(
                                     u,
-                                    ic::CODE,
-                                    "Markdown",
-                                    if self.options.hide { p.ac } else { p.fg },
-                                ) {
+                                    ic::MAGNIFYING_GLASS,
+                                    "Найти в заметке   Ctrl+F",
+                                    self.tools.find.is_open(id),
+                                )
+                                .clicked()
+                                {
+                                    if self.tools.find.is_open(id) {
+                                        self.tools.find = Default::default();
+                                        c.memory_mut(|m| m.request_focus(id));
+                                    } else {
+                                        self.tools.find.open(id);
+                                    }
+                                }
+                                if tool(u, ic::INFO, "Статистика", self.info).clicked() {
+                                    self.info = !self.info;
+                                }
+                                let (sep, _) = u.allocate_exact_size(vec2(6., 18.), Sense::hover());
+                                u.painter().vline(
+                                    sep.center().x,
+                                    sep.y_range(),
+                                    Stroke::new(1., mix(bg, p.fg, 16)),
+                                );
+                                if tool(u, ic::CODE, "Исходный Markdown", !self.options.hide)
+                                    .clicked()
+                                {
                                     self.options.hide = !self.options.hide;
                                     result = self.options.save(&self.db)
                                 }
-                                if tool(u, "BIU", "Панель форматирования", p.ac)
+                                if tool(u, ic::TEXT_AA, "Панель форматирования", self.options.tools)
+                                    .clicked()
                                 {
                                     self.options.tools = !self.options.tools;
                                     result = self.options.save(&self.db)

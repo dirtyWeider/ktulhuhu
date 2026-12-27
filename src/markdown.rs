@@ -424,6 +424,9 @@ pub fn edit(
 ) -> bool {
     let painter = u.painter().clone();
     let back = painter.add(Shape::Noop);
+    if o.hide {
+        fences::snap(u.ctx(), id, &n.text, false);
+    }
     if !tools.busy()
         && o.hide
         && u.memory(|m| m.has_focus(id))
@@ -501,7 +504,13 @@ pub fn edit(
     let mut lay = |u: &Ui, t: &str, w: f32| {
         u.fonts(|f| f.layout_job(layout(t, p, w, o, None, Some((f, &tools.media)))))
     };
-    let out = TextEdit::multiline(&mut n.text)
+    let previous = TextEdit::load_state(u.ctx(), id).and_then(|st| st.cursor.char_range());
+    let mut guard = fences::Guard {
+        text: &mut n.text,
+        blocked: false,
+    };
+    let buffer: &mut dyn TextBuffer = if o.hide { &mut guard } else { guard.text };
+    let out = TextEdit::multiline(buffer)
         .id(id)
         .frame(false)
         .desired_width(f32::INFINITY)
@@ -512,6 +521,15 @@ pub fn edit(
         .hint_text("Заголовок")
         .layouter(&mut lay)
         .show(u);
+    if o.hide {
+        if guard.blocked {
+            let mut state = out.state.clone();
+            state.cursor.set_char_range(previous);
+            state.store(u.ctx(), id);
+            u.ctx().request_repaint();
+        }
+        fences::snap(u.ctx(), id, &n.text, true);
+    }
     if typing {
         if n.text.starts_with("\n\n#") {
             let mut st = out.state.clone();

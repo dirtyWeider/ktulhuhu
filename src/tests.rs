@@ -123,11 +123,20 @@ cargo build --release
         Page::Themes,
         Page::Themes,
         Page::Desk,
+        Page::Desk,
     ]
     .into_iter()
     .enumerate()
     {
         a.page = page;
+        if i == 19 {
+            a.tools = Default::default();
+            a.theme = 15;
+            a.notes[0].text="Заметки к релизу\n\n## Сборка\n\n```sh\ncargo build --release\ncargo test --locked\n```\n\n## Проверка\n\nПроверить сборку приложения.".into();
+            c.memory_mut(|m| {
+                m.open_popup(Id::new(("document", a.id, a.epoch)).with("note-actions"))
+            });
+        }
         if i == 18 {
             a.zone = false;
             a.theme = 18;
@@ -236,7 +245,7 @@ fn main() {
             );
         }
         let mut output = FullOutput::default();
-        for pass in 0..3 {
+        for pass in 0..if i == 19 { 12 } else { 3 } {
             output.append(c.run(
                 RawInput {
                     screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1240., 780.))),
@@ -1148,4 +1157,95 @@ fn lock_screen_routes_and_isolates_sections() -> Res<()> {
     assert!(!a.zone && a.keys[1].is_none());
     assert_eq!(a.notes[0].text, "private content");
     Ok(())
+}
+
+#[test]
+fn hidden_fence_keyboard_and_pointer() {
+    let c = Context::default();
+    fonts(&c);
+    let id = Id::new("fence-test");
+    let mut opt = Options::get(&memory());
+    let mut t = tools::Tools::default();
+    let mut n = new_note(false);
+    let original = "До\n```sh\nпример\n```\n## После\n```\nдва\n```";
+    n.text = original.into();
+    let start = "До\n```sh\n".chars().count();
+    let end = start + 6;
+    let mut frame = |n: &mut Note, events: Vec<Event>, hide| {
+        opt.hide = hide;
+        c.run(
+            RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(640., 480.))),
+                ..Default::default()
+            },
+            |ctx| {
+                let p = palette(ctx, 15);
+                CentralPanel::default().show(ctx, |u| {
+                    markdown::edit(u, n, id, p, opt, false, &mut t);
+                });
+            },
+        )
+    };
+    let key = |key| {
+        vec![Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]
+    };
+    frame(&mut n, vec![], true);
+    let output = frame(&mut n, vec![], true);
+    let bottom = output
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            Shape::Text(t) if t.galley.text() == original => {
+                Some(t.pos.y + t.galley.rows[3].rect.center().y)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let pos = pos2(45., bottom);
+    for pressed in [true, false] {
+        frame(
+            &mut n,
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            true,
+        );
+    }
+    let sel = || markdown::selection(&c, id, original);
+    assert_eq!(sel(), end..end);
+    for (at, k) in [
+        (end, eg::Key::Delete),
+        (start, eg::Key::Backspace),
+        (end + 5, eg::Key::Backspace),
+        (2, eg::Key::Delete),
+    ] {
+        markdown::cursor(&c, id, at..at);
+        frame(&mut n, key(k), true);
+        assert_eq!(n.text, original);
+        assert_eq!(sel(), at..at);
+    }
+    markdown::cursor(&c, id, end..end);
+    frame(&mut n, key(eg::Key::ArrowRight), true);
+    assert_eq!(sel(), end + 5..end + 5);
+    frame(&mut n, key(eg::Key::ArrowLeft), true);
+    assert_eq!(sel(), end..end);
+    frame(&mut n, key(eg::Key::Backspace), true);
+    assert_eq!(n.text, original.replace("пример", "приме"));
+    n.text = original.into();
+    markdown::cursor(&c, id, end + 4..end + 4);
+    frame(&mut n, key(eg::Key::Backspace), false);
+    assert_eq!(n.text, original.replace("```\n##", "``\n##"));
 }

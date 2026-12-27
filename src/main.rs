@@ -3,6 +3,7 @@ mod access;
 mod chrome;
 mod db;
 mod feedback;
+mod fences;
 mod find;
 mod grid;
 mod markdown;
